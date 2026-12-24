@@ -54,10 +54,19 @@ summary::after { content: "Voir"; font-weight: 500; text-decoration: underline; 
 #kinds:empty { display: none; }
 #kinds button { min-height: 44px; border-radius: 14px; font-size: 15px; background: #E6ECEE; }
 #kinds button[aria-pressed=true] { background: var(--ink); }
-#days { margin: 8px 0; }
-#days button { width: 100%; min-height: 48px; display: grid; grid-template-columns: 5.5em minmax(0, 1fr); gap: 8px; padding: 10px 0; border-radius: 0; border-bottom: 1px solid #E6ECEE; text-align: left; font-weight: 400; }
-#days .slots { display: flex; flex-wrap: wrap; gap: 2px 14px; font-variant-numeric: tabular-nums; }
-#days .today { font-weight: 700; }
+.group { padding: 16px 0; }
+.group + .group { border-top: 1px solid #E6ECEE; }
+.group-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 10px; }
+h3 { margin: 0; font-size: 18px; line-height: 1.2; }
+.group-head button { flex: none; min-height: 44px; padding: 0 16px; border-radius: 14px; background: #E6ECEE; font-size: 15px; }
+.band { position: relative; display: flex; height: 44px; border-radius: 12px; overflow: hidden; font-size: 14px; font-weight: 600; }
+.band span { flex: 1 1 0; display: grid; place-items: center; }
+.band i { position: absolute; inset-block: 0; width: 3px; margin-left: -1px; background: var(--ink); }
+.hours { display: flex; justify-content: space-between; margin: 4px 0 12px; font-size: 13px; color: #45545C; }
+.chips { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(66px, 1fr)); gap: 6px; }
+.chips li { padding: 8px 4px; border-radius: 12px; text-align: center; font-size: 14px; font-variant-numeric: tabular-nums; }
+.chips span, .chips b { display: block; }
+.chips b { font-size: 18px; line-height: 1.2; }
 #resume { min-height: 52px; padding: 8px 18px; font-size: 15px; }
 #edit { justify-content: flex-start; }
 #edit > button, .pair button { min-height: 52px; }

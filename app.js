@@ -81,23 +81,92 @@ function drawWeek(me, r) {
   buttons($('kinds'), weeks.heat && weeks.cool ? [['heat', 'Chauffage'], ['cool', 'Froid']].map(([key, label]) => ({
     key, label, on: key === shown, act: () => { kind = key; draw(); },
   })) : []);
-  const today = (new Date().getDay() + 6) % 7;
-  $('days').replaceChildren(...weeks[shown].days.map((slots, day) => {
-    const row = document.createElement('button');
-    row.className = day === today ? 'today' : '';
-    row.onclick = () => edit(me, shown, day);
-    const name = document.createElement('span');
-    name.textContent = DAYS[day];
-    const all = document.createElement('span');
-    all.className = 'slots';
-    all.append(...(slots.length ? slots : [null]).map((slot) => {
-      const item = document.createElement('span');
-      item.textContent = slot ? `${clock(slot.minute, 'h')} ${isOff(slot) ? 'arrêt' : degrees(slot.temp)}` : 'Rien de prévu';
-      return item;
-    }));
-    row.append(name, all);
-    return row;
+  const source = weeks[shown];
+  $('days').replaceChildren(...groups(source.days).map((days) => card(me, shown, source, days)));
+}
+
+/** Les jours au planning identique, ensemble : [[0, 1, 2, 3, 4], [5, 6]]. */
+function groups(days) {
+  const found = new Map();
+  days.forEach((slots, day) => {
+    const key = JSON.stringify(slots);
+    found.set(key, [...(found.get(key) || []), day]);
+  });
+  return [...found.values()];
+}
+
+function daysName(days) {
+  const names = days.map((d) => DAYS[d].toLowerCase());
+  const last = days.length - 1;
+  let text = names.join(', ');
+  if (days.length === 7) text = 'tous les jours';
+  else if (days.length === 2) text = names.join(' et ');
+  else if (last > 1 && days[last] - days[0] === last) text = `${names[0]} à ${names[last]}`;
+  return text[0].toUpperCase() + text.slice(1);
+}
+
+// Du bleu à l'orange, sur les températures qu'on règle vraiment dans ce mode.
+const TINTS = [[155, 208, 242], [255, 238, 205], [255, 150, 112]];
+function tint(slot, which) {
+  if (!slot || isOff(slot)) return '#D5DBDE';
+  const [low, high] = which === 'cool' ? [19, 28] : [17, 21.5];
+  const at = Math.min(1, Math.max(0, (slot.temp - low) / (high - low))) * 2;
+  const from = TINTS[Math.min(1, Math.floor(at))];
+  const to = TINTS[Math.min(1, Math.floor(at)) + 1];
+  const part = at - Math.min(1, Math.floor(at));
+  return `rgb(${from.map((c, i) => Math.round(c + (to[i] - c) * part)).join()})`;
+}
+
+const make = (tag, name = '', text = '') => {
+  const element = document.createElement(tag);
+  element.className = name;
+  element.textContent = text;
+  return element;
+};
+const slotText = (slot) => (isOff(slot) ? 'arrêt' : degrees(slot.temp));
+
+/** Une carte : les jours, la frise des 24 heures, puis chaque horaire. */
+function card(me, which, source, days) {
+  const slots = source.days[days[0]];
+  const box = make('section', 'group');
+  const head = make('div', 'group-head');
+  const change = make('button', '', 'Modifier');
+  change.setAttribute('aria-label', `Modifier ${daysName(days).toLowerCase()}`);
+  change.onclick = () => edit(me, which, days);
+  head.append(make('h3', '', daysName(days)), change);
+
+  // Avant le premier horaire, c'est la dernière température de la veille qui tient.
+  let carried = null;
+  for (let back = 1; back <= 7 && !carried; back++) carried = source.days[(days.at(-1) - back + 7) % 7].at(-1) || null;
+  const parts = slots[0]?.minute === 0 ? slots : [{ ...carried, minute: 0, unknown: !carried }, ...slots];
+  const band = make('div', 'band');
+  band.setAttribute('aria-hidden', 'true');
+  band.append(...parts.map((slot, i) => {
+    const length = (parts[i + 1]?.minute ?? 1440) - slot.minute;
+    const part = make('span', '', length >= 210 && !slot.unknown ? slotText(slot) : '');
+    part.style.flexGrow = length;
+    part.style.background = tint(slot.unknown ? null : slot, which);
+    return part;
   }));
+  const now = new Date();
+  if (days.includes((now.getDay() + 6) % 7)) {
+    const mark = make('i');
+    mark.style.left = `${((now.getHours() * 60 + now.getMinutes()) / 1440) * 100}%`;
+    band.append(mark);
+  }
+  const hours = make('div', 'hours');
+  hours.setAttribute('aria-hidden', 'true');
+  hours.append(...[0, 6, 12, 18, 24].map((h) => make('span', '', `${h}h`)));
+
+  const chips = make('ul', 'chips');
+  chips.append(...(slots.length ? slots.map((slot) => {
+    const chip = make('li');
+    chip.style.background = tint(slot, which);
+    chip.append(make('span', '', clock(slot.minute, 'h')), ' ', make('b', '', slotText(slot)));
+    return chip;
+  }) : [make('li', '', 'Rien de prévu')]));
+  box.append(head, band, hours, chips);
+  return box;
 }
 
 const clock = (minute, between) => {
@@ -105,12 +174,12 @@ const clock = (minute, between) => {
   return (between === ':' ? hours.padStart(2, '0') : hours) + between + String(minute % 60).padStart(2, '0');
 };
 
-function edit(me, which, day) {
+function edit(me, which, days) {
   flush();
   const source = week(me, which);
   editing = {
-    me, which, day, week: source, limits: limits(me, which), also: new Set(),
-    before: source.days[day], slots: source.days[day].map((s) => ({ ...s })),
+    me, which, name: daysName(days), week: source, limits: limits(me, which), chosen: new Set(days),
+    before: source.days[days[0]], slots: source.days[days[0]].map((s) => ({ ...s })),
   };
   $('edit-error').textContent = '';
   drawEdit();
@@ -119,8 +188,8 @@ function edit(me, which, day) {
 }
 
 function drawEdit() {
-  const { which, day, slots, also, limits: limit } = editing;
-  $('edit-title').textContent = `${DAYS[day]}, ${which === 'cool' ? 'froid' : 'chauffage'}`;
+  const { which, name: title, slots, chosen, limits: limit } = editing;
+  $('edit-title').textContent = `${title}, ${which === 'cool' ? 'froid' : 'chauffage'}`;
   $('slots').replaceChildren(...slots.map((slot, i) => {
     const row = document.createElement('div');
     row.className = 'slot';
@@ -165,8 +234,8 @@ function drawEdit() {
   }));
   $('add').disabled = slots.length >= limit.slots;
   buttons($('copies'), DAYS.map((name, d) => ({
-    key: d, label: name.slice(0, 3), on: d === day || also.has(d), disabled: d === day,
-    act: () => { if (!also.delete(d)) also.add(d); drawEdit(); },
+    key: d, label: name.slice(0, 3), on: chosen.has(d),
+    act: () => { if (!chosen.delete(d)) chosen.add(d); drawEdit(); },
   })));
 }
 
@@ -181,12 +250,12 @@ $('add').onclick = () => {
 };
 $('cancel').onclick = () => { editing = null; draw(); };
 $('save').onclick = () => {
-  const { me, week: source, day, also, slots, before, limits: limit } = editing;
-  const wrong = problem(slots, before, limit);
+  const { me, week: source, chosen, slots, before, limits: limit } = editing;
+  const wrong = chosen.size ? problem(slots, before, limit) : 'Choisis au moins un jour.';
   $('edit-error').textContent = wrong || '';
   if (wrong) return;
   editing = null;
-  command(me, orders.week(source, [day, ...also].sort(), slots), async (from, target, steps) => {
+  command(me, orders.week(source, [...chosen].sort(), slots), async (from, target, steps) => {
     message = 'Enregistrement du planning…';
     draw();
     for (const [id, value] of steps) await from.write(target.id, id, value);
