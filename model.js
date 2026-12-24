@@ -32,18 +32,53 @@ export function rooms(devices) {
 // Premier jour (lundi) de chaque planning : format récent, puis ancien.
 const WEEKS = { heat: [100320, 196], cool: [100327, 203] };
 
-/** Le planning de la semaine, lundi en premier : des listes de { minute, temp }, temp null pour un arrêt. */
+const OFF_SLOT = 1; // troisième valeur d'un créneau : 1 = arrêt
+const SLOTS = 10; // une journée est toujours stockée sur dix cases
+
+/** Le planning : { first, scale, days }, lundi en premier. Un créneau = { minute, temp, state }. */
 export function week(room, kind) {
   for (const first of WEEKS[kind]) {
+    let scale = 1;
     const days = Array.from({ length: 7 }, (_, day) => {
       let slots;
       try { slots = JSON.parse(room.values.get(first + day) || '[]'); } catch { slots = []; }
       return (Array.isArray(slots) ? slots : [])
         .filter((s) => Array.isArray(s) && s.some((n) => Number(n)))
-        .map(([minute, temp, state]) => ({ minute: Number(minute), temp: Number(state) === 1 ? null : temp > 40 ? temp / 100 : Number(temp) }))
-        .sort((a, b) => a.minute - b.minute);
+        .map(([minute, temp, state = 0]) => {
+          if (temp > 40) scale = 100; // certains appareils comptent en centièmes de degré
+          return { minute: Number(minute), temp: temp > 40 ? temp / 100 : Number(temp), state: Number(state) };
+        })
+        .sort((x, y) => x.minute - y.minute);
     });
-    if (days.some((d) => d.length)) return days;
+    if (days.some((d) => d.length)) return { first, scale, days };
+  }
+  return null;
+}
+export const isOff = (slot) => slot.state === OFF_SLOT;
+
+/** Ce que la clim accepte dans une journée. */
+export function limits(room, kind) {
+  const num = (id, other) => { const n = Number(room.values.get(id)); return n > 0 ? n : other; };
+  const cool = kind === 'cool';
+  return {
+    slots: Math.min(SLOTS, num(306, 8)), // créneaux par jour
+    every: num(295, 15), // les heures tombent sur cette grille, en minutes
+    gap: num(296, 0), // écart minimal entre deux créneaux
+    min: num(cool ? CAP.coolMin : CAP.heatMin, cool ? 18 : 16),
+    max: num(cool ? CAP.coolMax : CAP.heatMax, 30),
+    step: num(CAP.step, 0.5),
+  };
+}
+
+/** La raison pour laquelle une journée ne peut pas être enregistrée, ou null. */
+export function problem(slots, before, { gap }) {
+  if (!slots.length) return 'Garde au moins un horaire.';
+  const sorted = [...slots].sort((a, b) => a.minute - b.minute);
+  for (let i = 1; i < sorted.length; i++) {
+    const [a, b] = [sorted[i - 1].minute, sorted[i].minute];
+    if (a === b) return 'Deux horaires sont identiques.';
+    const known = before.some((s, n) => s.minute === a && before[n + 1]?.minute === b);
+    if (b - a < gap && !known) return `Laisse au moins ${gap} minutes entre deux horaires.`;
   }
   return null;
 }
@@ -86,18 +121,31 @@ export function read(room) {
   };
 }
 
+const lift = (room) => (read(room).override ? [[CAP.override, '0']] : []);
+
 /** Écritures à envoyer, dans l'ordre : [capability, valeur]. */
 export const orders = {
   mode: (m) => [[CAP.service, m.raw]],
+  // Le programme repart toujours sans température temporaire.
+  program: (room, on) => [...lift(room), [CAP.program, on ? '1' : '0']],
+  resume: (room) => lift(room),
   // Éteindre une pièce en manuel la remet sous programme pour la prochaine fois.
   // Le programme part en premier, tant que la clim tourne encore.
-  off: (room) => [...(read(room).program === false ? [[CAP.program, '1']] : []), [CAP.service, '0']],
+  off: (room) => [...lift(room), ...(read(room).program === false ? [[CAP.program, '1']] : []), [CAP.service, '0']],
+  /** La même journée pour chaque jour donné (0 = lundi). */
+  week({ first, scale }, days, slots) {
+    const triplets = first >= 100000;
+    const rows = [...slots].sort((a, b) => a.minute - b.minute)
+      .map((s) => [s.minute, Math.round(s.temp * scale * 100) / 100, ...(triplets ? [s.state] : [])]);
+    while (rows.length < SLOTS) rows.push(triplets ? [0, 0, 0] : [0, 0]);
+    return days.map((day) => [first + day, JSON.stringify(rows)]);
+  },
   target(room, value) {
     const r = read(room);
     const order = [r.targetCap, value.toFixed(1)];
     if (!r.program) return [order];
     // Régler la température à la main sort du programme, pour que la valeur tienne jusqu'à l'arrêt.
-    return [...(r.override ? [[CAP.override, '0']] : []), [CAP.program, '0'], order];
+    return [...lift(room), [CAP.program, '0'], order];
   },
   fan(room, value) {
     if (value === 'quiet') return [[CAP.quiet, '1']];

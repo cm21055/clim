@@ -63,11 +63,25 @@
   <details id="week">
     <summary>Planning de la semaine</summary>
     <div id="kinds" role="group" aria-label="Planning affiché"></div>
-    <dl id="days"></dl>
-    <p class="small">Pour changer les horaires, passe par l'app Cozytouch.</p>
+    <div id="days"></div>
+    <p class="small">Touche un jour pour le modifier.</p>
   </details>
+  <button id="resume" hidden>Température temporaire en cours. Revenir au programme</button>
   <p id="message" role="alert"></p>
   <button id="logout" class="plain"></button>
+</main>
+
+<main id="edit" hidden>
+  <h1 id="edit-title"></h1>
+  <p>Chaque température tient jusqu'à l'horaire suivant.</p>
+  <div id="slots"></div>
+  <button id="add">Ajouter un horaire</button>
+  <section>
+    <h2>Enregistrer aussi pour</h2>
+    <div id="copies" role="group" aria-label="Autres jours"></div>
+  </section>
+  <p id="edit-error" role="alert"></p>
+  <div class="pair"><button id="cancel">Annuler</button><button id="save" class="dark">Enregistrer</button></div>
 </main>
 
 <main id="wait"><p id="wait-text">Chargement…</p><button id="retry" class="dark" hidden>Réessayer</button><button id="leave" class="plain" hidden>Se déconnecter</button></main>

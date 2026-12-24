@@ -1,6 +1,6 @@
 import * as cloud from './api.js';
 import * as demo from './demo.js';
-import { CAP, MODES, orders, read, rooms, week } from './model.js';
+import { CAP, MODES, isOff, limits, orders, problem, read, rooms, week } from './model.js';
 
 const $ = (id) => document.getElementById(id);
 const store = {
@@ -15,6 +15,7 @@ let pending = 0; // commandes en cours : la relecture ne doit pas les écraser
 let queue = Promise.resolve();
 let generation = 0;
 let message = '';
+let editing = null; // journée du planning en cours de modification
 
 const room = () => list.find((r) => r.id === current) || list[0];
 const degrees = (n) => (n == null ? '–' : n.toLocaleString('fr-FR', { maximumFractionDigits: 1 }) + '°');
@@ -34,6 +35,7 @@ function wait(text, failed = false) {
 }
 function askLogin(text = '') {
   list = [];
+  editing = null;
   paint('#C9D0D3', '#AEB8BC');
   $('login-error').textContent = text;
   show('login');
@@ -80,22 +82,118 @@ function drawWeek(me, r) {
     key, label, on: key === shown, act: () => { kind = key; draw(); },
   })) : []);
   const today = (new Date().getDay() + 6) % 7;
-  $('days').replaceChildren(...weeks[shown].map((slots, day) => {
-    const row = document.createElement('div');
+  $('days').replaceChildren(...weeks[shown].days.map((slots, day) => {
+    const row = document.createElement('button');
     row.className = day === today ? 'today' : '';
-    const name = document.createElement('dt');
+    row.onclick = () => edit(me, shown, day);
+    const name = document.createElement('span');
     name.textContent = DAYS[day];
-    const list = document.createElement('dd');
-    list.append(...(slots.length ? slots : [null]).map((slot) => {
+    const all = document.createElement('span');
+    all.className = 'slots';
+    all.append(...(slots.length ? slots : [null]).map((slot) => {
       const item = document.createElement('span');
-      const clock = slot && `${Math.floor(slot.minute / 60)}h${String(slot.minute % 60).padStart(2, '0')}`;
-      item.textContent = slot ? `${clock} ${slot.temp === null ? 'arrêt' : degrees(slot.temp)}` : 'Rien de prévu';
+      item.textContent = slot ? `${clock(slot.minute, 'h')} ${isOff(slot) ? 'arrêt' : degrees(slot.temp)}` : 'Rien de prévu';
       return item;
     }));
-    row.append(name, list);
+    row.append(name, all);
     return row;
   }));
 }
+
+const clock = (minute, between) => {
+  const hours = String(Math.floor(minute / 60));
+  return (between === ':' ? hours.padStart(2, '0') : hours) + between + String(minute % 60).padStart(2, '0');
+};
+
+function edit(me, which, day) {
+  flush();
+  const source = week(me, which);
+  editing = {
+    me, which, day, week: source, limits: limits(me, which), also: new Set(),
+    before: source.days[day], slots: source.days[day].map((s) => ({ ...s })),
+  };
+  $('edit-error').textContent = '';
+  drawEdit();
+  show('edit');
+  scrollTo(0, 0);
+}
+
+function drawEdit() {
+  const { which, day, slots, also, limits: limit } = editing;
+  $('edit-title').textContent = `${DAYS[day]}, ${which === 'cool' ? 'froid' : 'chauffage'}`;
+  $('slots').replaceChildren(...slots.map((slot, i) => {
+    const row = document.createElement('div');
+    row.className = 'slot';
+    const time = document.createElement('input');
+    time.type = 'time';
+    time.step = limit.every * 60;
+    time.value = clock(slot.minute, ':');
+    time.setAttribute('aria-label', `Horaire ${i + 1}`);
+    time.onchange = () => {
+      const [h, m] = time.value.split(':').map(Number);
+      if (Number.isFinite(h) && Number.isFinite(m)) {
+        // iOS laisse choisir toutes les minutes : on revient sur la grille de la clim.
+        slot.minute = Math.min(1440 - limit.every, Math.round((h * 60 + m) / limit.every) * limit.every);
+      }
+      time.value = clock(slot.minute, ':');
+    };
+    const value = document.createElement('output');
+    const button = (text, label, act) => {
+      const b = document.createElement('button');
+      b.textContent = text;
+      b.setAttribute('aria-label', `${label}, horaire ${i + 1}`);
+      b.onclick = act;
+      return b;
+    };
+    const move = (by) => {
+      if (isOff(slot)) Object.assign(slot, { state: 0, temp: limit.min });
+      else slot.temp = Math.min(limit.max, Math.max(limit.min, slot.temp + by * limit.step));
+      update();
+    };
+    const less = button('−', 'Moins chaud', () => move(-1));
+    const more = button('+', 'Plus chaud', () => move(1));
+    const remove = button('✕', 'Retirer', () => { slots.splice(i, 1); drawEdit(); });
+    remove.className = 'remove';
+    const update = () => {
+      value.textContent = isOff(slot) ? 'Arrêt' : degrees(slot.temp);
+      less.disabled = isOff(slot) || slot.temp <= limit.min;
+      more.disabled = !isOff(slot) && slot.temp >= limit.max;
+    };
+    update();
+    row.append(time, less, value, more, remove);
+    return row;
+  }));
+  $('add').disabled = slots.length >= limit.slots;
+  buttons($('copies'), DAYS.map((name, d) => ({
+    key: d, label: name.slice(0, 3), on: d === day || also.has(d), disabled: d === day,
+    act: () => { if (!also.delete(d)) also.add(d); drawEdit(); },
+  })));
+}
+
+$('add').onclick = () => {
+  const { slots, limits: limit, me, which } = editing;
+  slots.sort((a, b) => a.minute - b.minute);
+  const last = slots.at(-1);
+  const minute = last ? Math.min(last.minute + Math.max(60, limit.gap), 1440 - limit.every) : 420;
+  const temp = last && !isOff(last) ? last.temp : Number(me.values.get(which === 'cool' ? CAP.cool : CAP.heat)) || limit.min;
+  slots.push({ minute, temp, state: 0 });
+  drawEdit();
+};
+$('cancel').onclick = () => { editing = null; draw(); };
+$('save').onclick = () => {
+  const { me, week: source, day, also, slots, before, limits: limit } = editing;
+  const wrong = problem(slots, before, limit);
+  $('edit-error').textContent = wrong || '';
+  if (wrong) return;
+  editing = null;
+  command(me, orders.week(source, [day, ...also].sort(), slots), async (from, target, steps) => {
+    message = 'Enregistrement du planning…';
+    draw();
+    for (const [id, value] of steps) await from.write(target.id, id, value);
+    message = 'Planning enregistré.';
+    draw();
+  });
+};
 
 function draw() {
   const me = room();
@@ -132,12 +230,14 @@ function draw() {
   buttons($('options'), [
     r.swing !== null && option('Oscillation', CAP.swing, r.swing),
     r.powerful !== null && option('Puissance', CAP.powerful, r.powerful),
-    r.program !== null && option('Programme', CAP.program, r.program),
+    r.program !== null && { ...option('Programme', CAP.program, r.program), act: () => command(me, orders.program(me, !r.program)) },
   ].filter(Boolean));
+  $('resume').hidden = !(r.on && r.program && r.override);
+  $('resume').onclick = () => command(me, orders.resume(me));
   drawWeek(me, r);
   $('message').textContent = message;
   $('logout').textContent = source === demo ? 'Quitter la démo' : 'Se déconnecter';
-  show('room');
+  if (!editing) show('room');
 }
 
 function failed(error) {
@@ -151,7 +251,7 @@ async function refresh() {
   const from = source;
   try {
     const fresh = rooms(await from.devices());
-    if (from !== source || (list.length && (pending || drag || started !== generation))) return; // une commande est partie entre-temps
+    if (from !== source || (list.length && (pending || drag || editing || started !== generation))) return; // une commande est partie entre-temps
     if (!fresh.length) {
       return wait("Aucune clim trouvée sur ce compte. Si ton boîtier est l'ancien « Bridge Cozytouch », cette app ne le gère pas encore.", true);
     }
@@ -167,12 +267,12 @@ const pause = (ms) => new Promise((done) => setTimeout(done, ms));
 /** Éteint, puis relit la clim : si elle est restée en manuel, redemande le programme une fois. */
 async function switchOff(from, target, steps) {
   for (const [id, value] of steps) {
-    // Un programme refusé ne doit jamais empêcher l'arrêt.
+    // Rien ne doit empêcher l'arrêt, même un programme refusé.
     try { await from.write(target.id, id, value); } catch (error) {
-      if (id !== CAP.program || error instanceof cloud.LoginNeeded) throw error;
+      if (id === CAP.service || error instanceof cloud.LoginNeeded) throw error;
     }
   }
-  if (steps.length < 2) return;
+  if (!steps.some(([id]) => id === CAP.program)) return;
   for (let attempt = 0; ; attempt++) {
     await pause(2500);
     const now = rooms(await from.devices()).find((r) => r.id === target.id);
@@ -252,6 +352,7 @@ function togglePower() {
 
 function leave() {
   source = cloud;
+  editing = null;
   clearTimeout(drag?.timer);
   drag = null;
   cloud.logout();
@@ -282,7 +383,7 @@ $('form').onsubmit = async (event) => {
   }
 };
 
-const idle = () => document.hidden || !list.length || pending || drag;
+const idle = () => document.hidden || !list.length || pending || drag || editing;
 setInterval(() => { if (!idle()) refresh(); }, 60000);
 document.addEventListener('visibilitychange', () => { if (document.hidden) flush(); else if (!idle()) refresh(); });
 

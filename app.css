@@ -55,6 +55,19 @@ summary::after { content: "Voir"; font-weight: 500; text-decoration: underline; 
 #kinds button { min-height: 44px; border-radius: 14px; font-size: 15px; background: #E6ECEE; }
 #kinds button[aria-pressed=true] { background: var(--ink); }
 #days { margin: 8px 0; }
-#days div { display: grid; grid-template-columns: 5.5em minmax(0, 1fr); gap: 8px; padding: 10px 0; border-bottom: 1px solid #E6ECEE; }
-#days dd { margin: 0; display: flex; flex-wrap: wrap; gap: 2px 14px; font-variant-numeric: tabular-nums; }
+#days button { width: 100%; min-height: 48px; display: grid; grid-template-columns: 5.5em minmax(0, 1fr); gap: 8px; padding: 10px 0; border-radius: 0; border-bottom: 1px solid #E6ECEE; text-align: left; font-weight: 400; }
+#days .slots { display: flex; flex-wrap: wrap; gap: 2px 14px; font-variant-numeric: tabular-nums; }
 #days .today { font-weight: 700; }
+#resume { min-height: 52px; padding: 8px 18px; font-size: 15px; }
+#edit { justify-content: flex-start; }
+#edit > button, .pair button { min-height: 52px; }
+.pair { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+#slots { display: grid; gap: 8px; }
+.slot { display: grid; grid-template-columns: minmax(0, 1fr) 44px 58px 44px 44px; align-items: center; gap: 4px; background: #fff; border-radius: 20px; padding: 8px; }
+.slot input { height: 44px; margin: 0; padding: 0 8px; background: #E6ECEE; border-radius: 12px; width: 100%; -webkit-appearance: none; appearance: none; }
+.slot button { height: 44px; font-size: 24px; font-weight: 400; border-radius: 14px; background: #E6ECEE; }
+.slot .remove { background: none; font-size: 20px; }
+.slot output { text-align: center; font-weight: 600; font-variant-numeric: tabular-nums; }
+#copies { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 4px; }
+#copies button { min-height: 44px; border-radius: 14px; font-size: 14px; }
+#edit-error { min-height: 22px; font-weight: 600; }
