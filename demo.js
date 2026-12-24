@@ -1,0 +1,15 @@
+// Fausse installation : deux pièces, avec les réglages qu'annonce une Murao.
+const room = (deviceId, name, ambient, service, extra = {}) => ({
+  deviceId, productId: 27, name,
+  capabilities: Object.entries({
+    7: service, 40: '21', 117: ambient, 154: name, 157: '0', 158: '120', 160: '16', 161: '30', 162: '18', 163: '30',
+    166: '411', 177: '26', 181: service, 184: '0', 294: '0.5', 100022: '415', 100023: '3391',
+    100505: '0', 100800: '2', 100801: '5', 100802: '0', 100804: '0', ...extra,
+  }).map(([id, value]) => ({ capabilityId: Number(id), value })),
+});
+const all = [room(1, 'Salon', '19', '4'), room(2, 'Chambre', '17.5', '0')];
+export const devices = async () => structuredClone(all);
+export async function write(deviceId, capabilityId, value) {
+  await new Promise((done) => setTimeout(done, 400));
+  all.find((d) => d.deviceId === deviceId).capabilities.find((c) => c.capabilityId === capabilityId).value = value;
+}

@@ -1,0 +1,236 @@
+import * as cloud from './api.js';
+import * as demo from './demo.js';
+import { CAP, MODES, orders, read, rooms } from './model.js';
+
+const $ = (id) => document.getElementById(id);
+const store = {
+  get: (k) => { try { return localStorage.getItem('clim.' + k); } catch { return null; } },
+  set: (k, v) => { try { localStorage.setItem('clim.' + k, v); } catch { /* tant pis */ } },
+};
+
+let source = cloud;
+let list = [];
+let current = Number(store.get('room')) || null;
+let pending = 0; // commandes en cours : la relecture ne doit pas les écraser
+let queue = Promise.resolve();
+let generation = 0;
+let message = '';
+
+const room = () => list.find((r) => r.id === current) || list[0];
+const degrees = (n) => (n == null ? '–' : n.toLocaleString('fr-FR', { maximumFractionDigits: 1 }) + '°');
+
+function show(id) {
+  for (const main of document.querySelectorAll('main')) main.hidden = main.id !== id;
+}
+function paint(ground, shade) {
+  document.documentElement.style.setProperty('--ground', ground);
+  document.documentElement.style.setProperty('--shade', shade);
+  document.querySelector('meta[name=theme-color]').content = ground;
+}
+function wait(text, failed = false) {
+  $('wait-text').textContent = text;
+  $('retry').hidden = $('leave').hidden = !failed;
+  show('wait');
+}
+function askLogin(text = '') {
+  list = [];
+  paint('#C9D0D3', '#AEB8BC');
+  $('login-error').textContent = text;
+  show('login');
+}
+
+/** Garde les boutons existants quand rien n'a changé dans la liste, pour ne pas perdre le focus. */
+function buttons(parent, items) {
+  const key = items.map((i) => i.key).join();
+  if (parent.dataset.key !== key) {
+    parent.dataset.key = key;
+    parent.replaceChildren(...items.map((item) => {
+      const b = document.createElement('button');
+      if (item.icon) {
+        const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+        svg.setAttribute('width', 26); svg.setAttribute('height', 26);
+        svg.setAttribute('viewBox', '0 0 24 24'); svg.setAttribute('aria-hidden', 'true');
+        const path = document.createElementNS(svg.namespaceURI, 'path');
+        path.setAttribute('d', item.icon);
+        svg.append(path); b.append(svg);
+      }
+      b.append(document.createElement('span'));
+      return b;
+    }));
+  }
+  items.forEach((item, i) => {
+    const b = parent.children[i];
+    b.querySelector('span').textContent = item.label;
+    b.setAttribute('aria-pressed', String(item.on));
+    b.disabled = Boolean(item.disabled);
+    b.onclick = item.act;
+  });
+}
+
+function draw() {
+  const me = room();
+  if (!me) return;
+  const r = read(me);
+  paint(r.mode?.ground ?? '#C9D0D3', r.mode?.shade ?? '#AEB8BC');
+  buttons($('tabs'), list.length < 2 ? [] : list.map((x) => ({
+    key: x.id, label: read(x).name, on: x === me,
+    act: () => { flush(); current = x.id; store.set('room', x.id); message = ''; draw(); },
+  })));
+  $('name').textContent = r.name;
+  $('status').textContent = !r.on ? (r.program ? 'Éteinte, programme activé' : 'Éteinte') : `En marche, mode ${r.mode.label.toLowerCase()}`;
+  $('power').setAttribute('aria-pressed', String(r.on));
+  $('air').style.opacity = r.on ? '' : 0;
+  $('air').style.strokeWidth = { 1: 5, 2: 8, 3: 13, quiet: 3 }[r.fan] ?? 7;
+
+  const fixed = !r.on || r.mode.id === 'fan' || r.target == null;
+  $('target').textContent = r.mode?.id === 'fan' ? '–' : degrees(r.target);
+  $('target').style.opacity = fixed ? 0.5 : 1;
+  $('down').disabled = fixed || r.target <= r.min;
+  $('up').disabled = fixed || r.target >= r.max;
+  $('ambient').textContent = r.ambient == null ? '' : `${degrees(r.ambient)} dans la pièce`;
+
+  buttons($('modes'), r.modes.map((m) => ({
+    key: m.id, label: m.label, icon: m.icon, on: m === r.mode, act: () => setMode(m),
+  })));
+  $('fan-block').hidden = !r.fans.length;
+  buttons($('fans'), r.fans.map(([value, label]) => ({
+    key: value, label, on: value === r.fan, disabled: !r.on, act: () => command(me, orders.fan(me, value)),
+  })));
+  const option = (label, id, on) => ({
+    key: id, label, on, disabled: !r.on, act: () => command(me, orders.toggle(id, !on)),
+  });
+  buttons($('options'), [
+    r.swing !== null && option('Oscillation', CAP.swing, r.swing),
+    r.powerful !== null && option('Puissance', CAP.powerful, r.powerful),
+    r.program !== null && option('Programme', CAP.program, r.program),
+  ].filter(Boolean));
+  $('message').textContent = message;
+  $('logout').textContent = source === demo ? 'Quitter la démo' : 'Se déconnecter';
+  show('room');
+}
+
+function failed(error) {
+  if (error instanceof cloud.LoginNeeded) return askLogin(error.message);
+  message = error.message;
+  if (list.length) draw(); else wait(message, true);
+}
+
+async function refresh() {
+  const started = generation;
+  const from = source;
+  try {
+    const fresh = rooms(await from.devices());
+    if (from !== source || (list.length && (pending || drag || started !== generation))) return; // une commande est partie entre-temps
+    if (!fresh.length) {
+      return wait("Aucune clim trouvée sur ce compte. Si ton boîtier est l'ancien « Bridge Cozytouch », cette app ne le gère pas encore.", true);
+    }
+    list = fresh;
+    draw();
+  } catch (error) {
+    if (from === source) failed(error);
+  }
+}
+
+/** Affiche le changement tout de suite, l'envoie, puis relit la clim. */
+function command(target, steps) {
+  const from = source;
+  const before = new Map(target.values);
+  message = '';
+  generation++;
+  pending++;
+  for (const [id, value] of steps) target.values.set(id, value);
+  draw();
+  queue = queue.then(async () => {
+    if (from !== source) return;
+    try {
+      for (const [id, value] of steps) await from.write(target.id, id, value);
+    } catch (error) {
+      if (from !== source) return;
+      for (const [id, value] of steps) if (target.values.get(id) === value) target.values.set(id, before.get(id));
+      failed(error);
+    }
+  }).finally(() => {
+    pending--;
+    if (!pending && from === source && list.length) setTimeout(() => { if (!pending) refresh(); }, 1500);
+  });
+}
+
+// Les appuis rapprochés sur + et − ne font partir qu'une seule commande.
+let drag = null;
+function nudge(direction) {
+  const me = room();
+  const r = read(me);
+  drag ??= { me, start: me.values.get(r.targetCap), cap: r.targetCap };
+  generation++;
+  const next = Math.min(r.max, Math.max(r.min, r.target + direction * r.step));
+  me.values.set(r.targetCap, String(next));
+  draw();
+  clearTimeout(drag.timer);
+  drag.timer = setTimeout(flush, 700);
+}
+function flush() {
+  if (!drag) return;
+  const { me, start, cap, timer } = drag;
+  clearTimeout(timer);
+  drag = null;
+  const value = Number(me.values.get(cap));
+  me.values.set(cap, start);
+  if (value === Number(start)) return draw();
+  command(me, orders.target(me, value));
+}
+
+function setMode(m) {
+  flush();
+  store.set('mode.' + room().id, m.id);
+  command(room(), orders.mode(m));
+}
+function togglePower() {
+  flush();
+  const me = room();
+  const r = read(me);
+  if (r.on) {
+    store.set('mode.' + me.id, r.mode.id);
+    return command(me, orders.off(me));
+  }
+  const last = MODES.find((m) => m.id === store.get('mode.' + me.id));
+  setMode(r.modes.includes(last) ? last : r.modes[0]);
+}
+
+function leave() {
+  source = cloud;
+  clearTimeout(drag?.timer);
+  drag = null;
+  cloud.logout();
+  message = '';
+  askLogin();
+}
+
+$('power').onclick = togglePower;
+$('down').onclick = () => nudge(-1);
+$('up').onclick = () => nudge(1);
+$('logout').onclick = $('leave').onclick = leave;
+$('retry').onclick = () => { wait('Chargement…'); refresh(); };
+$('demo').onclick = () => { source = demo; wait('Chargement…'); refresh(); };
+$('form').onsubmit = async (event) => {
+  event.preventDefault();
+  $('submit').disabled = true;
+  $('login-error').textContent = '';
+  try {
+    await cloud.login($('email').value, $('password').value);
+    $('password').value = '';
+    source = cloud;
+    wait('Recherche de ta clim…');
+    await refresh();
+  } catch (error) {
+    $('login-error').textContent = error.message;
+  } finally {
+    $('submit').disabled = false;
+  }
+};
+
+const idle = () => document.hidden || !list.length || pending || drag;
+setInterval(() => { if (!idle()) refresh(); }, 60000);
+document.addEventListener('visibilitychange', () => { if (document.hidden) flush(); else if (!idle()) refresh(); });
+
+if (cloud.connected()) refresh(); else askLogin();
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
