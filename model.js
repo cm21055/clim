@@ -2,7 +2,7 @@
 export const CAP = {
   service: 7, heat: 40, ambient: 117, override: 157,
   heatMin: 160, heatMax: 161, coolMin: 162, coolMax: 163, available: 166, cool: 177, running: 181,
-  program: 184, step: 294, name: 154, supported: 100022, controls: 100023,
+  program: 184, controlsNow: 217, step: 294, name: 154, supported: 100022, controls: 100023,
   powerful: 100505, speeds: 100800, fan: 100801, quiet: 100802, swing: 100804,
 };
 
@@ -29,6 +29,25 @@ export function rooms(devices) {
     .map((d) => ({ id: d.deviceId, fallback: d.customName || d.name || 'Clim', values: values(d) }));
 }
 
+// Premier jour (lundi) de chaque planning : format récent, puis ancien.
+const WEEKS = { heat: [100320, 196], cool: [100327, 203] };
+
+/** Le planning de la semaine, lundi en premier : des listes de { minute, temp }, temp null pour un arrêt. */
+export function week(room, kind) {
+  for (const first of WEEKS[kind]) {
+    const days = Array.from({ length: 7 }, (_, day) => {
+      let slots;
+      try { slots = JSON.parse(room.values.get(first + day) || '[]'); } catch { slots = []; }
+      return (Array.isArray(slots) ? slots : [])
+        .filter((s) => Array.isArray(s) && s.some((n) => Number(n)))
+        .map(([minute, temp, state]) => ({ minute: Number(minute), temp: Number(state) === 1 ? null : temp > 40 ? temp / 100 : Number(temp) }))
+        .sort((a, b) => a.minute - b.minute);
+    });
+    if (days.some((d) => d.length)) return days;
+  }
+  return null;
+}
+
 export function read(room) {
   const v = room.values;
   const num = (id, other = null) => {
@@ -51,6 +70,7 @@ export function read(room) {
     on: mode !== null,
     mode,
     modes: MODES.filter((m) => m.bit & offered),
+    cooling,
     targetCap: cooling ? CAP.cool : CAP.heat,
     target: num(cooling ? CAP.cool : CAP.heat),
     min: num(cooling ? CAP.coolMin : CAP.heatMin, cooling ? 18 : 16),
@@ -61,7 +81,7 @@ export function read(room) {
     fan: quiet ? 'quiet' : String(num(CAP.fan, '')),
     swing: flag(CAP.swing),
     powerful: flag(CAP.powerful),
-    program: (num(CAP.controls) || 0) & 2 ? num(CAP.program) === 1 : null,
+    program: v.has(CAP.program) && (num(CAP.controls) || num(CAP.controlsNow) || 3) & 2 ? num(CAP.program) === 1 : null,
     override: num(CAP.override) === 1,
   };
 }
@@ -70,7 +90,8 @@ export function read(room) {
 export const orders = {
   mode: (m) => [[CAP.service, m.raw]],
   // Éteindre une pièce en manuel la remet sous programme pour la prochaine fois.
-  off: (room) => [[CAP.service, '0'], ...(read(room).program === false ? [[CAP.program, '1']] : [])],
+  // Le programme part en premier, tant que la clim tourne encore.
+  off: (room) => [...(read(room).program === false ? [[CAP.program, '1']] : []), [CAP.service, '0']],
   target(room, value) {
     const r = read(room);
     const order = [r.targetCap, value.toFixed(1)];

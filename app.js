@@ -1,6 +1,6 @@
 import * as cloud from './api.js';
 import * as demo from './demo.js';
-import { CAP, MODES, orders, read, rooms } from './model.js';
+import { CAP, MODES, orders, read, rooms, week } from './model.js';
 
 const $ = (id) => document.getElementById(id);
 const store = {
@@ -67,6 +67,36 @@ function buttons(parent, items) {
   });
 }
 
+const DAYS = ['Lundi', 'Mardi', 'Mercredi', 'Jeudi', 'Vendredi', 'Samedi', 'Dimanche'];
+let kind = null; // planning choisi à la main ; sinon celui du mode en cours
+
+function drawWeek(me, r) {
+  const weeks = { heat: week(me, 'heat'), cool: week(me, 'cool') };
+  const wanted = kind ?? (r.cooling ? 'cool' : 'heat');
+  const shown = weeks[wanted] ? wanted : weeks.heat ? 'heat' : 'cool';
+  $('week').hidden = !weeks[shown];
+  if (!weeks[shown]) return;
+  buttons($('kinds'), weeks.heat && weeks.cool ? [['heat', 'Chauffage'], ['cool', 'Froid']].map(([key, label]) => ({
+    key, label, on: key === shown, act: () => { kind = key; draw(); },
+  })) : []);
+  const today = (new Date().getDay() + 6) % 7;
+  $('days').replaceChildren(...weeks[shown].map((slots, day) => {
+    const row = document.createElement('div');
+    row.className = day === today ? 'today' : '';
+    const name = document.createElement('dt');
+    name.textContent = DAYS[day];
+    const list = document.createElement('dd');
+    list.append(...(slots.length ? slots : [null]).map((slot) => {
+      const item = document.createElement('span');
+      const clock = slot && `${Math.floor(slot.minute / 60)}h${String(slot.minute % 60).padStart(2, '0')}`;
+      item.textContent = slot ? `${clock} ${slot.temp === null ? 'arrêt' : degrees(slot.temp)}` : 'Rien de prévu';
+      return item;
+    }));
+    row.append(name, list);
+    return row;
+  }));
+}
+
 function draw() {
   const me = room();
   if (!me) return;
@@ -74,10 +104,10 @@ function draw() {
   paint(r.mode?.ground ?? '#C9D0D3', r.mode?.shade ?? '#AEB8BC');
   buttons($('tabs'), list.length < 2 ? [] : list.map((x) => ({
     key: x.id, label: read(x).name, on: x === me,
-    act: () => { flush(); current = x.id; store.set('room', x.id); message = ''; draw(); },
+    act: () => { flush(); current = x.id; kind = null; store.set('room', x.id); message = ''; draw(); },
   })));
   $('name').textContent = r.name;
-  $('status').textContent = !r.on ? (r.program ? 'Éteinte, programme activé' : 'Éteinte') : `En marche, mode ${r.mode.label.toLowerCase()}`;
+  $('status').textContent = !r.on ? (r.program ? 'Éteinte, programme activé' : 'Éteinte') : `En marche, mode ${r.mode.label.toLowerCase()}${r.program === null ? '' : r.program ? ', programme' : ', manuel'}`;
   $('power').setAttribute('aria-pressed', String(r.on));
   $('air').style.opacity = r.on ? '' : 0;
   $('air').style.strokeWidth = { 1: 5, 2: 8, 3: 13, quiet: 3 }[r.fan] ?? 7;
@@ -104,6 +134,7 @@ function draw() {
     r.powerful !== null && option('Puissance', CAP.powerful, r.powerful),
     r.program !== null && option('Programme', CAP.program, r.program),
   ].filter(Boolean));
+  drawWeek(me, r);
   $('message').textContent = message;
   $('logout').textContent = source === demo ? 'Quitter la démo' : 'Se déconnecter';
   show('room');
@@ -131,8 +162,30 @@ async function refresh() {
   }
 }
 
+const pause = (ms) => new Promise((done) => setTimeout(done, ms));
+
+/** Éteint, puis relit la clim : si elle est restée en manuel, redemande le programme une fois. */
+async function switchOff(from, target, steps) {
+  for (const [id, value] of steps) {
+    // Un programme refusé ne doit jamais empêcher l'arrêt.
+    try { await from.write(target.id, id, value); } catch (error) {
+      if (id !== CAP.program || error instanceof cloud.LoginNeeded) throw error;
+    }
+  }
+  if (steps.length < 2) return;
+  for (let attempt = 0; ; attempt++) {
+    await pause(2500);
+    const now = rooms(await from.devices()).find((r) => r.id === target.id);
+    if (!now || read(now).program !== false) return;
+    if (attempt) break;
+    await from.write(target.id, CAP.program, '1').catch(() => {});
+  }
+  target.values.set(CAP.program, '0');
+  message = 'Éteinte, mais restée en manuel : la clim a refusé le programme.';
+}
+
 /** Affiche le changement tout de suite, l'envoie, puis relit la clim. */
-function command(target, steps) {
+function command(target, steps, run) {
   const from = source;
   const before = new Map(target.values);
   message = '';
@@ -143,7 +196,8 @@ function command(target, steps) {
   queue = queue.then(async () => {
     if (from !== source) return;
     try {
-      for (const [id, value] of steps) await from.write(target.id, id, value);
+      if (run) await run(from, target, steps);
+      else for (const [id, value] of steps) await from.write(target.id, id, value);
     } catch (error) {
       if (from !== source) return;
       for (const [id, value] of steps) if (target.values.get(id) === value) target.values.set(id, before.get(id));
@@ -190,7 +244,7 @@ function togglePower() {
   const r = read(me);
   if (r.on) {
     store.set('mode.' + me.id, r.mode.id);
-    return command(me, orders.off(me));
+    return command(me, orders.off(me), switchOff);
   }
   const last = MODES.find((m) => m.id === store.get('mode.' + me.id));
   setMode(r.modes.includes(last) ? last : r.modes[0]);
