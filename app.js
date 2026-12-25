@@ -1,6 +1,6 @@
 import * as cloud from './api.js';
 import * as demo from './demo.js';
-import { CAP, MODES, activity, isOff, limits, orders, problem, read, rooms, week } from './model.js';
+import { CAP, MODES, activity, boost, isOff, limits, orders, problem, read, rooms, week } from './model.js';
 
 const $ = (id) => document.getElementById(id);
 const store = {
@@ -274,10 +274,20 @@ function statusText(r, live) {
   if (live.pausedByPlan && live.paused) return 'Arrêtée par le programme';
   if (live.paused) return 'Programme activé, mais la clim ne tourne pas';
   if (live.waiting) return `Mode ${mode} demandé, la clim ne tourne pas encore`;
+  if (r.program && r.override) return `En marche, mode ${mode}`;
   return `En marche, mode ${mode}${r.program === null ? '' : r.program ? ', programme' : ', manuel'}`;
 }
 
+const inMinutes = (minutes) => {
+  const end = new Date(Date.now() + minutes * 60000);
+  return clock(end.getHours() * 60 + end.getMinutes(), 'h');
+};
+
 function agendaText(r, { follows }) {
+  if (r.on && r.program && r.override) {
+    return r.left > 0 ? `${degrees(r.target)} jusqu'à ${inMinutes(r.left)} environ, puis retour au programme`
+      : `${degrees(r.target)} pour un temps, puis retour au programme`;
+  }
   if (!r.on || !follows?.now) return '';
   const now = `${r.program ? 'Programme' : 'Le programme prévoit'} : ${slotText(follows.now)}`;
   if (!follows.next) return now;
@@ -343,6 +353,15 @@ function draw() {
   ].filter(Boolean));
   $('resume').hidden = !(r.on && r.program && r.override);
   $('resume').onclick = () => command(me, orders.resume(me));
+  const offer = boost(me, new Date(), preferred(me, r));
+  $('boost').hidden = !offer;
+  if (offer) {
+    $('boost-title').textContent = `${offer.mode.id === 'cool' ? 'Rafraîchir' : 'Chauffer'} maintenant à ${degrees(offer.temp)}, puis reprendre le programme`;
+    buttons($('boosts'), offer.hours.map((hours) => ({
+      key: hours, on: false, label: hours === offer.until ? `Jusqu'à ${inMinutes(hours * 60)}` : `${hours} h`,
+      act: () => startBoost(me, offer, hours),
+    })));
+  }
   drawWeek(me, r);
   $('message').textContent = message;
   $('logout').textContent = source === demo ? 'Quitter la démo' : 'Se déconnecter';
@@ -426,6 +445,35 @@ async function switchOff(from, target, steps) {
   held.get(target.id)?.delete(CAP.program);
   target.values.set(CAP.program, '0');
   message = 'Éteinte, mais restée en manuel : la clim a refusé le programme.';
+}
+
+/** Lance la clim pour quelques heures, puis vérifie qu'elle a bien retenu le retour au programme. */
+function startBoost(me, offer, hours) {
+  flush();
+  const steps = orders.boost(me, offer, hours);
+  command(me, steps, async (from, target) => {
+    try {
+      for (const [id, value] of steps) await from.write(target.id, id, value);
+    } catch (error) {
+      if (!(error instanceof cloud.Unreachable)) throw error;
+      await confirm(from, target, steps);
+    }
+    await pause(8000);
+    const now = rooms(await from.devices()).find((r) => r.id === target.id);
+    if (!now || read(now).override) return;
+    // Sans durée retenue, le programme l'arrêterait : elle continue en manuel, et on le dit.
+    const manual = [[CAP.program, '0'], ...steps.filter(([id]) => id === CAP.heat || id === CAP.cool)];
+    for (const [id, value] of manual) await from.write(target.id, id, value);
+    held.delete(target.id);
+    hold(target.id, manual);
+    for (const [id, value] of [...manual, [CAP.override, '0']]) target.values.set(id, value);
+    message = "Ta clim n'a pas gardé la durée. Elle tourne en manuel : pense à remettre « Programme ».";
+    if (from === source) draw();
+  });
+  const left = [[CAP.overrideLeft, String(hours * 60)]];
+  me.values.set(...left[0]);
+  hold(me.id, left);
+  draw();
 }
 
 /** Pas de réponse à une commande : on regarde si elle est passée, et on renvoie seulement ce qui manque. */
@@ -518,6 +566,11 @@ function setMode(m) {
   const { paused, pausedByPlan } = activity(me, new Date());
   command(me, paused || pausedByPlan ? orders.start(me, m) : orders.mode(m));
 }
+/** Le dernier mode choisi dans cette pièce, sinon le premier disponible. */
+function preferred(me, r) {
+  const last = MODES.find((m) => m.id === store.get('mode.' + me.id));
+  return r.modes.includes(last) ? last : r.modes[0];
+}
 function togglePower() {
   flush();
   const me = room();
@@ -527,8 +580,7 @@ function togglePower() {
     store.set('mode.' + me.id, r.mode.id);
     return command(me, orders.off(me, new Date()), switchOff);
   }
-  const last = MODES.find((m) => m.id === store.get('mode.' + me.id));
-  setMode(r.modes.includes(last) ? last : r.modes[0]);
+  setMode(preferred(me, r));
 }
 
 function leave() {

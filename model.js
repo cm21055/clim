@@ -1,6 +1,6 @@
 // Traduit les « capabilities » numérotées d'Atlantic en réglages lisibles, et inversement.
 export const CAP = {
-  service: 7, heat: 40, ambient: 117, override: 157,
+  service: 7, heat: 40, ambient: 117, override: 157, overrideFor: 158, overrideLeft: 159,
   heatMin: 160, heatMax: 161, coolMin: 162, coolMax: 163, available: 166, cool: 177, running: 181,
   program: 184, controlsNow: 217, step: 294, name: 154, supported: 100022, controls: 100023,
   powerful: 100505, speeds: 100800, fan: 100801, quiet: 100802, swing: 100804,
@@ -67,6 +67,39 @@ export function agenda({ days }, date) {
     if (next) return { now, next, days: ahead };
   }
   return { now, next: null, days: 0 };
+}
+
+/** Le prochain créneau qui n'est pas un arrêt : { slot, minutes } d'ici là. */
+function nextActive({ days }, date) {
+  const today = (date.getDay() + 6) % 7;
+  const minute = date.getHours() * 60 + date.getMinutes();
+  for (let ahead = 0; ahead <= 7; ahead++) {
+    const slot = days[(today + ahead) % 7].find((s) => (ahead || s.minute > minute) && !isOff(s));
+    if (slot) return { slot, minutes: ahead * 1440 + slot.minute - minute };
+  }
+  return null;
+}
+
+/**
+ * Pendant un arrêt prévu : ce qu'il faut pour lancer la clim tout de suite et rendre la main au programme.
+ * C'est la clim qui compte le temps, en heures entières de 1 à 24 : le retour se fait même app fermée.
+ */
+export function boost(room, date, mode) {
+  const r = read(room);
+  if (r.program === null || r.override || !room.values.has(CAP.override) || !room.values.has(CAP.overrideFor)) return null;
+  const m = r.mode || mode;
+  if (!['heat', 'cool'].includes(m?.id)) return null;
+  const plan = week(room, m.id);
+  const slot = plan && agenda(plan, date).now;
+  const next = plan && nextActive(plan, date);
+  if (!slot || !isOff(slot) || !next) return null;
+  const until = Math.min(24, Math.max(1, Math.ceil(next.minutes / 60)));
+  return {
+    mode: m,
+    temp: r.on && !r.program ? r.target : next.slot.temp, // déjà réglée à la main : on garde sa température
+    hours: [...[1, 2, 4].filter((h) => h < until), until],
+    until,
+  };
 }
 
 /** Suit-elle le programme en ce moment, et est-elle vraiment en route ? */
@@ -146,6 +179,7 @@ export function read(room) {
     powerful: flag(CAP.powerful),
     program: v.has(CAP.program) && (num(CAP.controls) || num(CAP.controlsNow) || 3) & 2 ? num(CAP.program) === 1 : null,
     override: num(CAP.override) === 1,
+    left: num(CAP.overrideLeft, 0), // minutes avant le retour au programme
   };
 }
 
@@ -167,11 +201,23 @@ export const orders = {
   // Le programme repart toujours sans température temporaire.
   program: (room, on) => [...lift(room), [CAP.program, on ? '1' : '0']],
   resume: (room) => lift(room),
+  // L'ordre compte : la durée ne démarre que si elle arrive après la dérogation.
+  boost(room, { mode, temp }, hours) {
+    const r = read(room);
+    return [
+      ...(r.program ? [] : [[CAP.program, '1']]),
+      ...(r.on ? [] : [[CAP.service, mode.raw]]),
+      [CAP.override, '1'],
+      [mode.id === 'cool' ? CAP.cool : CAP.heat, temp.toFixed(1)],
+      [CAP.overrideFor, String(hours * 60)],
+    ];
+  },
   // Éteindre une pièce en manuel la remet sous programme, tant que la clim tourne encore.
   // Si le programme est lui-même à l'arrêt, il suffit : la clim garde son mode et repart au prochain horaire.
   off(room, date) {
-    const manual = read(room).program === false;
-    return [...lift(room), ...(manual ? [[CAP.program, '1']] : []), ...(manual && planStops(room, date) ? [] : [[CAP.service, '0']])];
+    const { program, override } = read(room);
+    const enough = (program === false || override) && planStops(room, date);
+    return [...lift(room), ...(program === false ? [[CAP.program, '1']] : []), ...(enough ? [] : [[CAP.service, '0']])];
   },
   /** La même journée pour chaque jour donné (0 = lundi). */
   week({ first, scale }, days, slots) {
@@ -184,9 +230,9 @@ export const orders = {
   target(room, value) {
     const r = read(room);
     const order = [r.targetCap, value.toFixed(1)];
-    if (!r.program) return [order];
+    if (!r.program || r.override) return [order]; // pendant une durée choisie, seule la température change
     // Régler la température à la main sort du programme, pour que la valeur tienne jusqu'à l'arrêt.
-    return [...lift(room), [CAP.program, '0'], order];
+    return [[CAP.program, '0'], order];
   },
   fan(room, value) {
     if (value === 'quiet') return [[CAP.quiet, '1']];
