@@ -2,7 +2,7 @@
 import { pass } from './api.js';
 
 // Adresse du service Cloudflare. À reporter aussi dans connect-src, dans index.html.
-const SERVICE = '';
+const SERVICE = 'https://clim.myworkerclim.workers.dev';
 const KEY = 'clim.notify'; // adresse d'envoi inscrite, tant que les notifications sont actives
 
 const saved = () => { try { return localStorage.getItem(KEY); } catch { return null; } };
