@@ -72,10 +72,10 @@ export function agenda({ days }, date) {
 /** Suit-elle le programme en ce moment, et est-elle vraiment en route ? */
 export function activity(room, date) {
   const r = read(room);
-  const plan = r.program && !r.override ? week(room, r.cooling ? 'cool' : 'heat') : null;
+  const plan = r.program !== null && !r.override ? week(room, r.cooling ? 'cool' : 'heat') : null;
   const follows = plan && agenda(plan, date);
   const stopped = room.values.has(CAP.running) && Number(room.values.get(CAP.running)) === 0;
-  const pausedByPlan = Boolean(follows?.now && isOff(follows.now));
+  const pausedByPlan = Boolean(r.program && follows?.now && isOff(follows.now));
   return {
     follows,
     pausedByPlan,
@@ -151,6 +151,14 @@ export function read(room) {
 
 const lift = (room) => (read(room).override ? [[CAP.override, '0']] : []);
 
+/** Le programme demande-t-il l'arrêt à cette heure-ci ? */
+function planStops(room, date) {
+  const { mode } = read(room);
+  const plan = ['heat', 'cool'].includes(mode?.id) && week(room, mode.id);
+  const slot = plan && agenda(plan, date).now;
+  return Boolean(slot && isOff(slot));
+}
+
 /** Écritures à envoyer, dans l'ordre : [capability, valeur]. */
 export const orders = {
   mode: (m) => [[CAP.service, m.raw]],
@@ -159,9 +167,12 @@ export const orders = {
   // Le programme repart toujours sans température temporaire.
   program: (room, on) => [...lift(room), [CAP.program, on ? '1' : '0']],
   resume: (room) => lift(room),
-  // Éteindre une pièce en manuel la remet sous programme pour la prochaine fois.
-  // Le programme part en premier, tant que la clim tourne encore.
-  off: (room) => [...lift(room), ...(read(room).program === false ? [[CAP.program, '1']] : []), [CAP.service, '0']],
+  // Éteindre une pièce en manuel la remet sous programme, tant que la clim tourne encore.
+  // Si le programme est lui-même à l'arrêt, il suffit : la clim garde son mode et repart au prochain horaire.
+  off(room, date) {
+    const manual = read(room).program === false;
+    return [...lift(room), ...(manual ? [[CAP.program, '1']] : []), ...(manual && planStops(room, date) ? [] : [[CAP.service, '0']])];
+  },
   /** La même journée pour chaque jour donné (0 = lundi). */
   week({ first, scale }, days, slots) {
     const triplets = first >= 100000;

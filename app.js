@@ -15,6 +15,10 @@ let pending = 0; // commandes en cours : la relecture ne doit pas les écraser
 let queue = Promise.resolve();
 let generation = 0;
 let message = '';
+let misses = 0; // lectures ratées d'affilée
+const held = new Map(); // valeurs envoyées, le temps qu'Atlantic les renvoie à jour
+const HOLD = 60000;
+const SETTLE = 20000; // la clim met quelques secondes à démarrer ou à s'arrêter
 let editing = null; // journée du planning en cours de modification
 
 const room = () => list.find((r) => r.id === current) || list[0];
@@ -275,7 +279,7 @@ function statusText(r, live) {
 
 function agendaText(r, { follows }) {
   if (!r.on || !follows?.now) return '';
-  const now = `Programme : ${slotText(follows.now)}`;
+  const now = `${r.program ? 'Programme' : 'Le programme prévoit'} : ${slotText(follows.now)}`;
   if (!follows.next) return now;
   const day = follows.days === 0 ? '' : follows.days === 1 ? 'demain ' : `${DAYS[((new Date().getDay() + 6) % 7 + follows.days) % 7].toLowerCase()} `;
   return `${now} jusqu'à ${day}${clock(follows.next.minute, 'h')}, puis ${slotText(follows.next)}`;
@@ -287,7 +291,7 @@ const compact = (value) => String(value ?? '-').replace(/,?\[0(,0)+\]/g, '').rep
 const snapshot = (v) => STATE.map((id) => `${id}=${compact(v.get(id))}`).join(' ');
 let lastCommand = '';
 async function copyState() {
-  const { values } = room();
+  const values = room().raw || room().values;
   const plan = Array.from({ length: 7 }, (_, day) => compact(values.get(100320 + day))).join(' ');
   const text = [new Date().toLocaleString('fr-FR'), lastCommand, `Maintenant : ${snapshot(values)}`, `Planning : ${plan}`].filter(Boolean).join('\n');
   try { await navigator.clipboard.writeText(text); message = 'État copié. Colle-le dans la discussion.'; } catch { message = text; }
@@ -311,7 +315,7 @@ function draw() {
   $('agenda').textContent = agendaText(r, live);
   $('power').setAttribute('aria-pressed', String(r.on && !live.paused));
   $('halt').hidden = !live.paused;
-  $('halt').onclick = () => command(me, orders.off(me), switchOff);
+  $('halt').onclick = () => command(me, orders.off(me, new Date()), switchOff);
   $('air').style.opacity = turning ? '' : 0;
   $('air').style.strokeWidth = { 1: 5, 2: 8, 3: 13, quiet: 3 }[r.fan] ?? 7;
 
@@ -351,11 +355,36 @@ function failed(error) {
   if (list.length) draw(); else wait(message, true);
 }
 
+const same = (a, b) => String(a ?? '') === String(b) || (String(b) !== '' && Number(a) === Number(b))
+  || String(a).replace(/\s/g, '') === String(b);
+
+/** Atlantic renvoie parfois l'ancienne valeur juste après une commande : on garde la nouvelle en attendant. */
+function hold(id, steps) {
+  const mine = held.get(id) || new Map();
+  for (const [cap, value] of steps) mine.set(cap, { value, at: Date.now() });
+  held.set(id, mine);
+}
+function settle(fresh) {
+  for (const r of fresh) {
+    r.raw = new Map(r.values);
+    const mine = held.get(r.id);
+    if (!mine) continue;
+    const starting = mine.get(CAP.service) || mine.get(CAP.program);
+    for (const [cap, { value, at }] of mine) {
+      if (Date.now() - at > HOLD) mine.delete(cap);
+      else if (!same(r.values.get(cap), value)) r.values.set(cap, value);
+    }
+    if (starting && Date.now() - starting.at < SETTLE && r.values.has(CAP.running)) r.values.set(CAP.running, r.values.get(CAP.service));
+  }
+  return fresh;
+}
+
 async function refresh() {
   const started = generation;
   const from = source;
   try {
-    const fresh = rooms(await from.devices());
+    const fresh = settle(rooms(await from.devices()));
+    misses = 0;
     if (from !== source || (list.length && (pending || drag || editing || started !== generation))) return; // une commande est partie entre-temps
     if (!fresh.length) {
       return wait("Aucune clim trouvée sur ce compte. Si ton boîtier est l'ancien « Bridge Cozytouch », cette app ne le gère pas encore.", true);
@@ -363,7 +392,10 @@ async function refresh() {
     list = fresh;
     draw();
   } catch (error) {
-    if (from === source) failed(error);
+    if (from !== source) return;
+    // Une relecture ratée ne change rien à la clim : on ne le dit que si ça dure.
+    if (error instanceof cloud.Unreachable && list.length && ++misses < 3) return;
+    failed(error);
   }
 }
 
@@ -379,14 +411,41 @@ async function switchOff(from, target, steps) {
   }
   if (!steps.some(([id]) => id === CAP.program)) return;
   for (let attempt = 0; ; attempt++) {
-    await pause(2500);
+    await pause(attempt ? 8000 : 4000);
     const now = rooms(await from.devices()).find((r) => r.id === target.id);
     if (!now || read(now).program !== false) return;
     if (attempt) break;
     await from.write(target.id, CAP.program, '1').catch(() => {});
   }
+  if (!steps.some(([id]) => id === CAP.service)) {
+    // On comptait sur le programme pour l'arrêter : on l'éteint directement.
+    await from.write(target.id, CAP.service, '0');
+    hold(target.id, [[CAP.service, '0']]);
+    target.values.set(CAP.service, '0');
+  }
+  held.get(target.id)?.delete(CAP.program);
   target.values.set(CAP.program, '0');
   message = 'Éteinte, mais restée en manuel : la clim a refusé le programme.';
+}
+
+/** Pas de réponse à une commande : on regarde si elle est passée, et on renvoie seulement ce qui manque. */
+async function confirm(from, target, steps) {
+  message = 'Connexion instable, je vérifie…';
+  draw();
+  for (let attempt = 0; attempt < 2; attempt++) {
+    await pause(3000);
+    const now = rooms(await from.devices()).find((r) => r.id === target.id);
+    const missing = steps.filter(([id, value]) => !same(now?.values.get(id), value));
+    if (missing.length) {
+      try { for (const [id, value] of missing) await from.write(target.id, id, value); } catch (error) {
+        if (!(error instanceof cloud.Unreachable) || attempt) throw error;
+        continue;
+      }
+    }
+    message = '';
+    draw();
+    return;
+  }
 }
 
 /** Affiche le changement tout de suite, l'envoie, puis relit la clim. */
@@ -394,21 +453,28 @@ function command(target, steps, run) {
   const from = source;
   const before = new Map(target.values);
   const time = new Date().toLocaleTimeString('fr-FR');
-  lastCommand = `Avant (${time}) : ${snapshot(before)}\nEnvoyé : ${steps.map(([id, value]) => `${id}=${compact(value)}`).join(' ')}`;
+  lastCommand = `Avant (${time}) : ${snapshot(target.raw || before)}\nEnvoyé : ${steps.map(([id, value]) => `${id}=${compact(value)}`).join(' ')}`;
   message = '';
   generation++;
   pending++;
   for (const [id, value] of steps) target.values.set(id, value);
+  hold(target.id, steps);
   const service = steps.find(([id]) => id === CAP.service);
   if (service && target.values.has(CAP.running)) target.values.set(CAP.running, service[1]);
   draw();
   queue = queue.then(async () => {
     if (from !== source) return;
     try {
-      if (run) await run(from, target, steps);
-      else for (const [id, value] of steps) await from.write(target.id, id, value);
+      try {
+        if (run) await run(from, target, steps);
+        else for (const [id, value] of steps) await from.write(target.id, id, value);
+      } catch (error) {
+        if (!(error instanceof cloud.Unreachable)) throw error;
+        await confirm(from, target, steps);
+      }
     } catch (error) {
       if (from !== source) return;
+      held.delete(target.id);
       for (const [id, value] of steps) if (target.values.get(id) === value) target.values.set(id, before.get(id));
       if (before.has(CAP.running)) target.values.set(CAP.running, before.get(CAP.running));
       failed(error);
@@ -416,8 +482,7 @@ function command(target, steps, run) {
   }).finally(() => {
     pending--;
     if (!pending && from === source && list.length) {
-      // La clim met quelques secondes à démarrer ou à s'arrêter : deux relectures.
-      for (const delay of [1500, 9000]) setTimeout(() => { if (!pending && !drag && !editing && list.length) refresh(); }, delay);
+      for (const delay of [2000, SETTLE + 1000]) setTimeout(() => { if (!pending && !drag && !editing && list.length) refresh(); }, delay);
     }
   });
 }
@@ -460,7 +525,7 @@ function togglePower() {
   if (activity(me, new Date()).paused) return setMode(r.mode);
   if (r.on) {
     store.set('mode.' + me.id, r.mode.id);
-    return command(me, orders.off(me), switchOff);
+    return command(me, orders.off(me, new Date()), switchOff);
   }
   const last = MODES.find((m) => m.id === store.get('mode.' + me.id));
   setMode(r.modes.includes(last) ? last : r.modes[0]);
