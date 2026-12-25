@@ -300,11 +300,25 @@ function agendaText(r, { follows }) {
 const STATE = [7, 181, 184, 153, 40, 177, 117, 157, 158, 159, 166, 172, 100261, 100505, 100506, 100507, 104044, 104050, 104051, 303, 100300];
 const compact = (value) => String(value ?? '-').replace(/,?\[0(,0)+\]/g, '').replace(/\s/g, '');
 const snapshot = (v) => STATE.map((id) => `${id}=${compact(v.get(id))}`).join(' ');
+/** Les dernières commandes de cette app, gardées sur le téléphone : pour savoir si un réglage vient d'elle ou d'ailleurs. */
+const HISTORY = 10;
+const history = () => { try { return JSON.parse(store.get('history')) || []; } catch { return []; } };
+function remember(target, steps, before) {
+  const sent = steps.map(([id, value]) => `${id}=${compact(value)}`).join(' ');
+  const line = `${new Date().toLocaleString('fr-FR')} · pièce ${list.findIndex((x) => x.id === target.id) + 1} · ${sent}`;
+  if (source !== demo) store.set('history', JSON.stringify([...history(), line].slice(-HISTORY)));
+  lastCommand = `Avant la dernière commande : ${snapshot(before)}`;
+}
+/** Une durée écoulée depuis la dernière lecture : la clim suit de nouveau le programme. */
+function expire(me) {
+  const { override, left } = read(me);
+  if (override && left > 0 && Date.now() > me.at + left * 60000) me.values.set(CAP.override, '0');
+}
 let lastCommand = '';
 async function copyState() {
   const values = room().raw || room().values;
   const plan = Array.from({ length: 7 }, (_, day) => compact(values.get(100320 + day))).join(' ');
-  const text = [new Date().toLocaleString('fr-FR'), lastCommand, `Maintenant : ${snapshot(values)}`, `Planning : ${plan}`].filter(Boolean).join('\n');
+  const text = [new Date().toLocaleString('fr-FR'), "Commandes de l'app :", ...history(), lastCommand, `Maintenant : ${snapshot(values)}`, `Planning : ${plan}`].filter(Boolean).join('\n');
   try { await navigator.clipboard.writeText(text); message = 'État copié. Colle-le dans la discussion.'; } catch { message = text; }
   draw();
 }
@@ -332,6 +346,7 @@ $('notify').onclick = toggleNotify;
 function draw() {
   const me = room();
   if (!me) return;
+  expire(me);
   const r = read(me);
   const live = activity(me, new Date());
   const turning = r.on && !live.paused && !live.waiting;
@@ -409,6 +424,7 @@ function hold(id, steps) {
 function settle(fresh) {
   for (const r of fresh) {
     r.raw = new Map(r.values);
+    r.at = Date.now();
     const mine = held.get(r.id);
     if (!mine) continue;
     const starting = mine.get(CAP.service) || mine.get(CAP.program);
@@ -503,6 +519,7 @@ function startBoost(me, offer, hours) {
   });
   const left = [[CAP.overrideLeft, String(hours * 60)]];
   me.values.set(...left[0]);
+  me.at = Date.now();
   hold(me.id, left);
   draw();
 }
@@ -531,8 +548,7 @@ async function confirm(from, target, steps) {
 function command(target, steps, run) {
   const from = source;
   const before = new Map(target.values);
-  const time = new Date().toLocaleTimeString('fr-FR');
-  lastCommand = `Avant (${time}) : ${snapshot(target.raw || before)}\nEnvoyé : ${steps.map(([id, value]) => `${id}=${compact(value)}`).join(' ')}`;
+  remember(target, steps, target.raw || before);
   message = '';
   generation++;
   pending++;
@@ -570,6 +586,7 @@ function command(target, steps, run) {
 let drag = null;
 function nudge(direction) {
   const me = room();
+  expire(me);
   const r = read(me);
   drag ??= { me, start: me.values.get(r.targetCap), cap: r.targetCap };
   generation++;
