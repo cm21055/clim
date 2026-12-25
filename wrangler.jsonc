@@ -1,0 +1,14 @@
+{
+  // Le service de notifications (dossier service/). L'app elle-même reste sur GitHub Pages.
+  "name": "clim",
+  "main": "service/worker.js",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": true,
+  "preview_urls": false,
+  "triggers": { "crons": ["*/5 * * * *"] },
+  "vars": { "APP": "https://cm21055.github.io/clim/" },
+  // À saisir dans Cloudflare, jamais ici : COZYTOUCH_EMAIL et COZYTOUCH_PASSWORD.
+  "version_metadata": { "binding": "VERSION" },
+  "durable_objects": { "bindings": [{ "name": "WATCH", "class_name": "Watch" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Watch"] }]
+}
