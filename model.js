@@ -201,15 +201,16 @@ export const orders = {
   // Le programme repart toujours sans température temporaire.
   program: (room, on) => [...lift(room), [CAP.program, on ? '1' : '0']],
   resume: (room) => lift(room),
-  // L'ordre compte : la durée ne démarre que si elle arrive après la dérogation.
+  // L'ordre compte : la durée ne démarre que si elle arrive après la dérogation. Et le programme vient en dernier,
+  // sinon l'arrêt qu'il prévoit coupe un instant une clim qui tournait en manuel.
   boost(room, { mode, temp }, hours) {
     const r = read(room);
     return [
-      ...(r.program ? [] : [[CAP.program, '1']]),
       ...(r.on ? [] : [[CAP.service, mode.raw]]),
       [CAP.override, '1'],
       [mode.id === 'cool' ? CAP.cool : CAP.heat, temp.toFixed(1)],
       [CAP.overrideFor, String(hours * 60)],
+      ...(r.program ? [] : [[CAP.program, '1']]),
     ];
   },
   // Éteindre une pièce en manuel la remet sous programme, tant que la clim tourne encore.

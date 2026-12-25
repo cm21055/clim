@@ -458,9 +458,17 @@ function startBoost(me, offer, hours) {
       if (!(error instanceof cloud.Unreachable)) throw error;
       await confirm(from, target, steps);
     }
-    await pause(8000);
-    const now = rooms(await from.devices()).find((r) => r.id === target.id);
-    if (!now || read(now).override) return;
+    const check = async () => {
+      await pause(8000);
+      const now = rooms(await from.devices()).find((r) => r.id === target.id);
+      return now ? read(now) : { override: true, left: 1 };
+    };
+    let now = await check();
+    if (now.override && now.left > 0) return;
+    // La durée n'a pas pris : on la redemande, cette fois avec le programme déjà actif.
+    for (const [id, value] of steps.filter(([id]) => id !== CAP.program && id !== CAP.service)) await from.write(target.id, id, value);
+    now = await check();
+    if (now.override) return;
     // Sans durée retenue, le programme l'arrêterait : elle continue en manuel, et on le dit.
     const manual = [[CAP.program, '0'], ...steps.filter(([id]) => id === CAP.heat || id === CAP.cool)];
     for (const [id, value] of manual) await from.write(target.id, id, value);
