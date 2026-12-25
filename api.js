@@ -69,6 +69,13 @@ function renew() {
   return renewing;
 }
 
+/** Une session valable, pour prouver au service de notifications que c'est bien le même compte. */
+export async function pass() {
+  if (!session) throw new LoginNeeded('');
+  if (Date.now() > session.until) await renew();
+  return session.access;
+}
+
 const pause = (ms) => new Promise((done) => setTimeout(done, ms));
 
 /** Une lecture se retente sans risque ; une écriture est vérifiée par l'app. */

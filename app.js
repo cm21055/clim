@@ -1,5 +1,6 @@
 import * as cloud from './api.js';
 import * as demo from './demo.js';
+import * as notify from './notify.js';
 import { CAP, MODES, activity, boost, isOff, limits, orders, problem, read, rooms, week } from './model.js';
 
 const $ = (id) => document.getElementById(id);
@@ -309,6 +310,25 @@ async function copyState() {
 }
 $('state').onclick = copyState;
 
+let switching = false; // activation des notifications en cours
+async function toggleNotify() {
+  switching = true;
+  message = '';
+  try {
+    const turn = notify.active() ? notify.disable() : notify.enable();
+    draw();
+    await turn;
+    message = notify.active() ? 'Notifications activées.' : 'Notifications désactivées.';
+  } catch (error) {
+    if (error instanceof cloud.LoginNeeded) return failed(error);
+    message = error.message;
+  } finally {
+    switching = false;
+  }
+  draw();
+}
+$('notify').onclick = toggleNotify;
+
 function draw() {
   const me = room();
   if (!me) return;
@@ -363,6 +383,9 @@ function draw() {
     })));
   }
   drawWeek(me, r);
+  $('notify').hidden = source === demo || !notify.offered();
+  $('notify').disabled = switching;
+  $('notify').textContent = `${notify.active() ? 'Désactiver' : 'Activer'} les notifications`;
   $('message').textContent = message;
   $('logout').textContent = source === demo ? 'Quitter la démo' : 'Se déconnecter';
   if (!editing) show('room');
@@ -630,3 +653,4 @@ document.addEventListener('visibilitychange', () => { if (document.hidden) flush
 
 if (cloud.connected()) refresh(); else askLogin();
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+if (cloud.connected()) notify.renew().catch(() => {}); // retenté à la prochaine ouverture
