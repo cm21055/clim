@@ -1,6 +1,6 @@
 import * as cloud from './api.js';
 import * as demo from './demo.js';
-import { CAP, MODES, isOff, limits, orders, problem, read, rooms, week } from './model.js';
+import { CAP, MODES, activity, isOff, limits, orders, problem, read, rooms, week } from './model.js';
 
 const $ = (id) => document.getElementById(id);
 const store = {
@@ -264,22 +264,58 @@ $('save').onclick = () => {
   });
 };
 
+function statusText(r, live) {
+  if (!r.on) return r.program ? 'Éteinte, programme activé' : 'Éteinte';
+  const mode = r.mode.label.toLowerCase();
+  if (live.pausedByPlan && live.paused) return 'Arrêtée par le programme';
+  if (live.paused) return 'Programme activé, mais la clim ne tourne pas';
+  if (live.waiting) return `Mode ${mode} demandé, la clim ne tourne pas encore`;
+  return `En marche, mode ${mode}${r.program === null ? '' : r.program ? ', programme' : ', manuel'}`;
+}
+
+function agendaText(r, { follows }) {
+  if (!r.on || !follows?.now) return '';
+  const now = `Programme : ${slotText(follows.now)}`;
+  if (!follows.next) return now;
+  const day = follows.days === 0 ? '' : follows.days === 1 ? 'demain ' : `${DAYS[((new Date().getDay() + 6) % 7 + follows.days) % 7].toLowerCase()} `;
+  return `${now} jusqu'à ${day}${clock(follows.next.minute, 'h')}, puis ${slotText(follows.next)}`;
+}
+
+/** Les réglages bruts de la pièce, sans nom ni identifiant, pour comprendre un problème. */
+const STATE = [7, 181, 184, 153, 40, 177, 117, 157, 158, 159, 166, 172, 100261, 100505, 100506, 100507, 104044, 104050, 104051, 303, 100300];
+const compact = (value) => String(value ?? '-').replace(/,?\[0(,0)+\]/g, '').replace(/\s/g, '');
+const snapshot = (v) => STATE.map((id) => `${id}=${compact(v.get(id))}`).join(' ');
+let lastCommand = '';
+async function copyState() {
+  const { values } = room();
+  const plan = Array.from({ length: 7 }, (_, day) => compact(values.get(100320 + day))).join(' ');
+  const text = [new Date().toLocaleString('fr-FR'), lastCommand, `Maintenant : ${snapshot(values)}`, `Planning : ${plan}`].filter(Boolean).join('\n');
+  try { await navigator.clipboard.writeText(text); message = 'État copié. Colle-le dans la discussion.'; } catch { message = text; }
+  draw();
+}
+$('state').onclick = copyState;
+
 function draw() {
   const me = room();
   if (!me) return;
   const r = read(me);
-  paint(r.mode?.ground ?? '#C9D0D3', r.mode?.shade ?? '#AEB8BC');
+  const live = activity(me, new Date());
+  const turning = r.on && !live.paused && !live.waiting;
+  paint(turning ? r.mode.ground : '#C9D0D3', turning ? r.mode.shade : '#AEB8BC');
   buttons($('tabs'), list.length < 2 ? [] : list.map((x) => ({
     key: x.id, label: read(x).name, on: x === me,
     act: () => { flush(); current = x.id; kind = null; store.set('room', x.id); message = ''; draw(); },
   })));
   $('name').textContent = r.name;
-  $('status').textContent = !r.on ? (r.program ? 'Éteinte, programme activé' : 'Éteinte') : `En marche, mode ${r.mode.label.toLowerCase()}${r.program === null ? '' : r.program ? ', programme' : ', manuel'}`;
-  $('power').setAttribute('aria-pressed', String(r.on));
-  $('air').style.opacity = r.on ? '' : 0;
+  $('status').textContent = statusText(r, live);
+  $('agenda').textContent = agendaText(r, live);
+  $('power').setAttribute('aria-pressed', String(r.on && !live.paused));
+  $('halt').hidden = !live.paused;
+  $('halt').onclick = () => command(me, orders.off(me), switchOff);
+  $('air').style.opacity = turning ? '' : 0;
   $('air').style.strokeWidth = { 1: 5, 2: 8, 3: 13, quiet: 3 }[r.fan] ?? 7;
 
-  const fixed = !r.on || r.mode.id === 'fan' || r.target == null;
+  const fixed = !r.on || live.paused || r.mode.id === 'fan' || r.target == null;
   $('target').textContent = r.mode?.id === 'fan' ? '–' : degrees(r.target);
   $('target').style.opacity = fixed ? 0.5 : 1;
   $('down').disabled = fixed || r.target <= r.min;
@@ -357,10 +393,14 @@ async function switchOff(from, target, steps) {
 function command(target, steps, run) {
   const from = source;
   const before = new Map(target.values);
+  const time = new Date().toLocaleTimeString('fr-FR');
+  lastCommand = `Avant (${time}) : ${snapshot(before)}\nEnvoyé : ${steps.map(([id, value]) => `${id}=${compact(value)}`).join(' ')}`;
   message = '';
   generation++;
   pending++;
   for (const [id, value] of steps) target.values.set(id, value);
+  const service = steps.find(([id]) => id === CAP.service);
+  if (service && target.values.has(CAP.running)) target.values.set(CAP.running, service[1]);
   draw();
   queue = queue.then(async () => {
     if (from !== source) return;
@@ -370,11 +410,15 @@ function command(target, steps, run) {
     } catch (error) {
       if (from !== source) return;
       for (const [id, value] of steps) if (target.values.get(id) === value) target.values.set(id, before.get(id));
+      if (before.has(CAP.running)) target.values.set(CAP.running, before.get(CAP.running));
       failed(error);
     }
   }).finally(() => {
     pending--;
-    if (!pending && from === source && list.length) setTimeout(() => { if (!pending) refresh(); }, 1500);
+    if (!pending && from === source && list.length) {
+      // La clim met quelques secondes à démarrer ou à s'arrêter : deux relectures.
+      for (const delay of [1500, 9000]) setTimeout(() => { if (!pending && !drag && !editing && list.length) refresh(); }, delay);
+    }
   });
 }
 
@@ -404,13 +448,16 @@ function flush() {
 
 function setMode(m) {
   flush();
-  store.set('mode.' + room().id, m.id);
-  command(room(), orders.mode(m));
+  const me = room();
+  store.set('mode.' + me.id, m.id);
+  const { paused, pausedByPlan } = activity(me, new Date());
+  command(me, paused || pausedByPlan ? orders.start(me, m) : orders.mode(m));
 }
 function togglePower() {
   flush();
   const me = room();
   const r = read(me);
+  if (activity(me, new Date()).paused) return setMode(r.mode);
   if (r.on) {
     store.set('mode.' + me.id, r.mode.id);
     return command(me, orders.off(me), switchOff);

@@ -17,4 +17,5 @@ export const devices = async () => structuredClone(all);
 export async function write(deviceId, capabilityId, value) {
   await new Promise((done) => setTimeout(done, 400));
   all.find((d) => d.deviceId === deviceId).capabilities.find((c) => c.capabilityId === capabilityId).value = value;
+  if (capabilityId === 7) all.find((d) => d.deviceId === deviceId).capabilities.find((c) => c.capabilityId === 181).value = value;
 }

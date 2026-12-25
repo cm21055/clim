@@ -54,7 +54,35 @@ export function week(room, kind) {
   }
   return null;
 }
-export const isOff = (slot) => slot.state === OFF_SLOT;
+export const isOff = (slot) => slot.state === OFF_SLOT || slot.temp < 5;
+
+/** Ce que le planning demande à cet instant, et ce qui vient après : { now, next, days } (days = 0 pour aujourd'hui). */
+export function agenda({ days }, date) {
+  const today = (date.getDay() + 6) % 7;
+  const minute = date.getHours() * 60 + date.getMinutes();
+  let now = days[today].findLast((s) => s.minute <= minute) || null;
+  for (let back = 1; back <= 7 && !now; back++) now = days[(today - back + 7) % 7].at(-1) || null;
+  for (let ahead = 0; ahead <= 7; ahead++) {
+    const next = days[(today + ahead) % 7].find((s) => ahead || s.minute > minute);
+    if (next) return { now, next, days: ahead };
+  }
+  return { now, next: null, days: 0 };
+}
+
+/** Suit-elle le programme en ce moment, et est-elle vraiment en route ? */
+export function activity(room, date) {
+  const r = read(room);
+  const plan = r.program && !r.override ? week(room, r.cooling ? 'cool' : 'heat') : null;
+  const follows = plan && agenda(plan, date);
+  const stopped = room.values.has(CAP.running) && Number(room.values.get(CAP.running)) === 0;
+  const pausedByPlan = Boolean(follows?.now && isOff(follows.now));
+  return {
+    follows,
+    pausedByPlan,
+    paused: r.on && r.program === true && !r.override && (pausedByPlan || stopped), // arrêtée par le programme
+    waiting: r.on && !r.program && stopped, // demandée, mais la clim ne tourne pas
+  };
+}
 
 /** Ce que la clim accepte dans une journée. */
 export function limits(room, kind) {
@@ -126,6 +154,8 @@ const lift = (room) => (read(room).override ? [[CAP.override, '0']] : []);
 /** Écritures à envoyer, dans l'ordre : [capability, valeur]. */
 export const orders = {
   mode: (m) => [[CAP.service, m.raw]],
+  // Démarrer tout de suite, même si le programme demande l'arrêt à cette heure-ci.
+  start: (room, m) => [...lift(room), [CAP.program, '0'], [CAP.service, m.raw]],
   // Le programme repart toujours sans température temporaire.
   program: (room, on) => [...lift(room), [CAP.program, on ? '1' : '0']],
   resume: (room) => lift(room),

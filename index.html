@@ -54,6 +54,7 @@
     <div><output id="target"></output><p id="ambient"></p></div>
     <button id="up" aria-label="Monter la température">+</button>
   </section>
+  <p id="agenda"></p>
   <div id="modes" role="group" aria-label="Mode"></div>
   <section id="fan-block">
     <h2>Ventilation</h2>
@@ -65,8 +66,10 @@
     <div id="kinds" role="group" aria-label="Planning affiché"></div>
     <div id="days"></div>
   </details>
+  <button id="halt" hidden>Éteindre complètement</button>
   <button id="resume" hidden>Température temporaire en cours. Revenir au programme</button>
   <p id="message" role="alert"></p>
+  <button id="state" class="plain">Copier l'état pour le dépannage</button>
   <button id="logout" class="plain"></button>
 </main>
 

@@ -67,7 +67,7 @@ h3 { margin: 0; font-size: 18px; line-height: 1.2; }
 .chips li { padding: 8px 4px; border-radius: 12px; text-align: center; font-size: 14px; font-variant-numeric: tabular-nums; }
 .chips span, .chips b { display: block; }
 .chips b { font-size: 18px; line-height: 1.2; }
-#resume { min-height: 52px; padding: 8px 18px; font-size: 15px; }
+#halt, #resume { min-height: 52px; padding: 8px 18px; font-size: 15px; }
 #edit { justify-content: flex-start; }
 #edit > button, .pair button { min-height: 52px; }
 .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
@@ -80,3 +80,5 @@ h3 { margin: 0; font-size: 18px; line-height: 1.2; }
 #copies { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 4px; }
 #copies button { min-height: 44px; border-radius: 14px; font-size: 14px; }
 #edit-error { min-height: 22px; font-weight: 600; }
+#agenda { text-align: center; font-weight: 600; }
+#agenda:empty { display: none; }
