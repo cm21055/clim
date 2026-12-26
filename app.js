@@ -25,8 +25,18 @@ let editing = null; // journée du planning en cours de modification
 const room = () => list.find((r) => r.id === current) || list[0];
 const degrees = (n) => (n == null ? '–' : n.toLocaleString('fr-FR', { maximumFractionDigits: 1 }) + '°');
 
+// Les panneaux : planning, absence, plus.
+const sheets = [...document.querySelectorAll('dialog')];
+const closeSheets = () => sheets.forEach((sheet) => sheet.close());
+for (const sheet of sheets) {
+  $('open-' + sheet.id).onclick = () => { $('away-error').textContent = ''; sheet.showModal(); sheet.scrollTop = 0; };
+  sheet.onclick = (event) => { if (event.target === sheet) sheet.close(); }; // toucher à côté
+  sheet.querySelector('.close').onclick = () => sheet.close();
+}
+
 function show(id) {
   for (const main of document.querySelectorAll('main')) main.hidden = main.id !== id;
+  if (id !== 'room') closeSheets();
 }
 function paint(ground, shade) {
   document.documentElement.style.setProperty('--ground', ground);
@@ -81,7 +91,7 @@ function drawWeek(me, r) {
   const weeks = { heat: week(me, 'heat'), cool: week(me, 'cool') };
   const wanted = kind ?? (r.cooling ? 'cool' : 'heat');
   const shown = weeks[wanted] ? wanted : weeks.heat ? 'heat' : 'cool';
-  $('week').hidden = !weeks[shown];
+  $('open-week').hidden = !weeks[shown];
   if (!weeks[shown]) return;
   buttons($('kinds'), weeks.heat && weeks.cool ? [['heat', 'Chauffage'], ['cool', 'Froid']].map(([key, label]) => ({
     key, label, on: key === shown, act: () => { kind = key; draw(); },
@@ -253,7 +263,7 @@ $('add').onclick = () => {
   slots.push({ minute, temp, state: 0 });
   drawEdit();
 };
-$('cancel').onclick = () => { editing = null; draw(); };
+$('cancel').onclick = () => { editing = null; draw(); $('week').showModal(); };
 $('save').onclick = () => {
   const { me, week: source, chosen, slots, before, limits: limit } = editing;
   const wrong = chosen.size ? problem(slots, before, limit) : 'Choisis au moins un jour.';
@@ -296,7 +306,7 @@ function agendaText(r, { follows, away: gone }) {
       : `${degrees(r.target)} pour un temps, puis retour au programme`;
   }
   if (!r.on || !follows?.now) return '';
-  const now = `${r.program ? 'Programme' : 'Le programme prévoit'} : ${slotText(follows.now)}`;
+  const now = `${r.program ? 'Programme' : 'Au programme'} : ${slotText(follows.now)}`;
   if (!follows.next) return now;
   const day = follows.days === 0 ? '' : follows.days === 1 ? 'demain ' : `${DAYS[((new Date().getDay() + 6) % 7 + follows.days) % 7].toLowerCase()} `;
   return `${now} jusqu'à ${day}${clock(follows.next.minute, 'h')}, puis ${slotText(follows.next)}`;
@@ -328,7 +338,7 @@ async function copyState() {
   try { await navigator.clipboard.writeText(text); message = 'État copié. Colle-le dans la discussion.'; } catch { message = text; }
   draw();
 }
-$('state').onclick = copyState;
+$('state').onclick = () => { closeSheets(); copyState(); };
 
 let switching = false; // activation des notifications en cours
 async function toggleNotify() {
@@ -347,7 +357,7 @@ async function toggleNotify() {
   }
   draw();
 }
-$('notify').onclick = toggleNotify;
+$('notify').onclick = () => { closeSheets(); toggleNotify(); };
 
 function draw() {
   const me = room();
@@ -368,7 +378,7 @@ function draw() {
   $('power').setAttribute('aria-pressed', String(r.on && !live.paused && !gone));
   $('power').disabled = gone;
   $('halt').hidden = !live.paused || gone;
-  $('halt').onclick = () => command(me, orders.off(me, new Date()), switchOff);
+  $('halt').onclick = () => { closeSheets(); command(me, orders.off(me, new Date()), switchOff); };
   $('air').style.opacity = turning ? '' : 0;
   $('air').style.strokeWidth = { 1: 5, 2: 8, 3: 13, quiet: 3 }[r.fan] ?? 7;
 
@@ -398,12 +408,12 @@ function draw() {
   $('resume').onclick = () => command(me, orders.resume(me));
   $('back').hidden = !live.away;
   $('back').textContent = gone ? 'De retour : reprendre le programme' : `Annuler l'absence prévue ${live.away ? moment(live.away.from) : ''}`;
-  $('away').hidden = !me.hub || Boolean(live.away);
+  $('open-away').hidden = !me.hub || Boolean(live.away);
   $('away-rooms').hidden = list.length < 2;
   const offer = !gone && boost(me, new Date(), preferred(me, r));
   $('boost').hidden = !offer;
   if (offer) {
-    $('boost-title').textContent = `${offer.mode.id === 'cool' ? 'Rafraîchir' : 'Chauffer'} maintenant à ${degrees(offer.temp)}, puis reprendre le programme`;
+    $('boost-title').textContent = `${offer.mode.id === 'cool' ? 'Rafraîchir' : 'Chauffer'} maintenant à ${degrees(offer.temp)}, puis programme`;
     buttons($('boosts'), offer.hours.map((hours) => ({
       key: hours, on: false, label: hours === offer.until ? `Jusqu'à ${inMinutes(hours * 60)}` : `${hours} h`,
       act: () => startBoost(me, offer, hours),
@@ -575,8 +585,8 @@ $('leave-now').onclick = () => {
   flush();
   const back = $('back-at').value ? Math.floor(new Date($('back-at').value).getTime() / 1000) : null;
   const now = Math.floor(Date.now() / 1000);
-  if (back !== null && !(back > now)) { message = 'Choisis un retour dans le futur, ou laisse la date vide.'; return draw(); }
-  $('away').open = false;
+  if (back !== null && !(back > now)) { $('away-error').textContent = 'Choisis un retour dans le futur, ou laisse la date vide.'; return; }
+  closeSheets();
   setAway(room(), orders.away(now, back), true, "Le hub n'a pas enregistré l'absence : la clim suit toujours son programme.");
 };
 $('back').onclick = () => {

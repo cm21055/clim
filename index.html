@@ -67,25 +67,37 @@
     <div id="fans" role="group" aria-label="Ventilation"></div>
   </section>
   <div id="options" role="group" aria-label="Options"></div>
-  <details id="away">
-    <summary>Absence</summary>
-    <p>La clim s'éteint tout de suite et le programme ne la rallume pas pendant ton absence.<span id="away-rooms"> Toutes les pièces sont concernées.</span></p>
-    <label for="back-at">Retour (facultatif)</label>
-    <input id="back-at" type="datetime-local">
-    <p>À cette heure-là, la clim reprend le programme toute seule.</p>
-    <button id="leave-now">Partir maintenant</button>
-  </details>
-  <details id="week">
-    <summary>Planning de la semaine</summary>
-    <div id="kinds" role="group" aria-label="Planning affiché"></div>
-    <div id="days"></div>
-  </details>
-  <button id="halt" hidden>Éteindre complètement</button>
   <p id="message" role="alert"></p>
-  <button id="notify" class="plain" hidden></button>
-  <button id="state" class="plain">Copier l'état pour le dépannage</button>
-  <button id="logout" class="plain"></button>
+  <nav id="more-bar" aria-label="Autres réglages">
+    <button id="open-week">Planning</button>
+    <button id="open-away">Absence</button>
+    <button id="open-more">Plus</button>
+  </nav>
 </main>
+
+<dialog id="week" aria-labelledby="week-title">
+  <div class="sheet-head"><h2 id="week-title">Planning de la semaine</h2><button class="close">Fermer</button></div>
+  <div id="kinds" role="group" aria-label="Planning affiché"></div>
+  <div id="days"></div>
+</dialog>
+
+<dialog id="away" aria-labelledby="away-title">
+  <div class="sheet-head"><h2 id="away-title">Absence</h2><button class="close">Fermer</button></div>
+  <p>La clim s'éteint tout de suite et le programme ne la rallume pas pendant ton absence.<span id="away-rooms"> Toutes les pièces sont concernées.</span></p>
+  <label for="back-at">Retour (facultatif)</label>
+  <input id="back-at" type="datetime-local">
+  <p>À cette heure-là, la clim reprend le programme toute seule.</p>
+  <p id="away-error" role="alert"></p>
+  <button id="leave-now" class="dark">Partir maintenant</button>
+</dialog>
+
+<dialog id="more" aria-labelledby="more-title">
+  <div class="sheet-head"><h2 id="more-title">Plus</h2><button class="close">Fermer</button></div>
+  <button id="halt" hidden>Éteindre complètement</button>
+  <button id="notify" hidden></button>
+  <button id="state">Copier l'état pour le dépannage</button>
+  <button id="logout"></button>
+</dialog>
 
 <main id="edit" hidden>
   <h1 id="edit-title"></h1>
