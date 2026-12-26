@@ -85,6 +85,7 @@ function buttons(parent, items) {
 }
 
 const DAYS = ['Lundi', 'Mardi', 'Mercredi', 'Jeudi', 'Vendredi', 'Samedi', 'Dimanche'];
+let day = null; // jour choisi à la main dans le planning ; sinon aujourd'hui
 let kind = null; // planning choisi à la main ; sinon celui du mode en cours
 
 function drawWeek(me, r) {
@@ -97,7 +98,14 @@ function drawWeek(me, r) {
     key, label, on: key === shown, act: () => { kind = key; draw(); },
   })) : []);
   const source = weeks[shown];
-  $('days').replaceChildren(...groups(source.days).map((days) => card(me, shown, source, days)));
+  // Les jours identiques ensemble ; d'abord ceux d'aujourd'hui.
+  const all = groups(source.days);
+  const today = (new Date().getDay() + 6) % 7;
+  const days = all.find((g) => g.includes(day ?? today));
+  buttons($('groups'), all.length < 2 ? [] : all.map((g) => ({
+    key: g.join(''), label: daysName(g), on: g === days, act: () => { day = g[0]; draw(); },
+  })));
+  $('days').replaceChildren(...dayView(me, shown, source, days, days.includes(today)));
 }
 
 /** Les jours au planning identique, ensemble : [[0, 1, 2, 3, 4], [5, 6]]. */
@@ -121,10 +129,10 @@ function daysName(days) {
 }
 
 // Du bleu à l'orange, sur les températures qu'on règle vraiment dans ce mode.
-const TINTS = [[155, 208, 242], [255, 238, 205], [255, 150, 112]];
+const TINTS = [[155, 208, 242], [255, 226, 190], [255, 129, 87]];
 function tint(slot, which) {
-  if (!slot || isOff(slot)) return '#D5DBDE';
-  const [low, high] = which === 'cool' ? [19, 28] : [17, 21.5];
+  if (!slot || isOff(slot)) return '#E6ECEE';
+  const [low, high] = which === 'cool' ? [19, 28] : [16, 24];
   const at = Math.min(1, Math.max(0, (slot.temp - low) / (high - low))) * 2;
   const from = TINTS[Math.min(1, Math.floor(at))];
   const to = TINTS[Math.min(1, Math.floor(at)) + 1];
@@ -140,48 +148,95 @@ const make = (tag, name = '', text = '') => {
 };
 const slotText = (slot) => (isOff(slot) ? 'arrêt' : degrees(slot.temp));
 
-/** Une carte : les jours, la frise des 24 heures, puis chaque horaire. */
-function card(me, which, source, days) {
-  const slots = source.days[days[0]];
-  const box = make('section', 'group');
-  const head = make('div', 'group-head');
-  const change = make('button', '', 'Modifier');
-  change.setAttribute('aria-label', `Modifier ${daysName(days).toLowerCase()}`);
-  change.onclick = () => edit(me, which, days);
-  head.append(make('h3', '', daysName(days)), change);
+const draws = (tag, attributes, text) => {
+  const element = document.createElementNS('http://www.w3.org/2000/svg', tag);
+  for (const [name, value] of Object.entries(attributes)) element.setAttribute(name, value);
+  if (text) element.textContent = text;
+  return element;
+};
+const until = (minute) => (minute === 1440 ? 'minuit' : clock(minute, 'h'));
 
+/** La journée en morceaux { from, to, temp, state }, du premier au dernier instant. */
+function pieces(source, day) {
+  const slots = source.days[day];
   // Avant le premier horaire, c'est la dernière température de la veille qui tient.
   let carried = null;
-  for (let back = 1; back <= 7 && !carried; back++) carried = source.days[(days.at(-1) - back + 7) % 7].at(-1) || null;
-  const parts = slots[0]?.minute === 0 ? slots : [{ ...carried, minute: 0, unknown: !carried }, ...slots];
-  const band = make('div', 'band');
-  band.setAttribute('aria-hidden', 'true');
-  band.append(...parts.map((slot, i) => {
-    const length = (parts[i + 1]?.minute ?? 1440) - slot.minute;
-    const part = make('span', '', length >= 210 && !slot.unknown ? slotText(slot) : '');
-    part.style.flexGrow = length;
-    part.style.background = tint(slot.unknown ? null : slot, which);
-    return part;
-  }));
-  const now = new Date();
-  if (days.includes((now.getDay() + 6) % 7)) {
-    const mark = make('i');
-    mark.style.left = `${((now.getHours() * 60 + now.getMinutes()) / 1440) * 100}%`;
-    band.append(mark);
-  }
-  const hours = make('div', 'hours');
-  hours.setAttribute('aria-hidden', 'true');
-  hours.append(...[0, 6, 12, 18, 24].map((h) => make('span', '', `${h}h`)));
+  for (let back = 1; back <= 7 && !carried; back++) carried = source.days[(day - back + 7) % 7].at(-1) || null;
+  if (!carried) return [];
+  const starts = slots[0]?.minute === 0 ? slots : [{ ...carried, minute: 0 }, ...slots];
+  const found = [];
+  starts.forEach((slot, i) => {
+    const to = starts[i + 1]?.minute ?? 1440;
+    const last = found.at(-1);
+    if (last && slotText(last) === slotText(slot)) last.to = to;
+    else found.push({ from: slot.minute, to, temp: slot.temp, state: slot.state });
+  });
+  return found;
+}
 
-  const chips = make('ul', 'chips');
-  chips.append(...(slots.length ? slots.map((slot) => {
-    const chip = make('li');
-    chip.style.background = tint(slot, which);
-    chip.append(make('span', '', clock(slot.minute, 'h')), ' ', make('b', '', slotText(slot)));
-    return chip;
-  }) : [make('li', '', 'Rien de prévu')]));
-  box.append(head, band, hours, chips);
-  return box;
+const SUN = 'M14 28a8 8 0 0 1 16 0M10 28h24M22 13v3M11.5 18.5l2 2M32.5 18.5l-2 2';
+const MOON = 'M29 25.5A9 9 0 0 1 18.5 15a9 9 0 1 0 10.5 10.5z';
+const RING = 122;
+
+/** Une horloge de 24 heures, minuit en haut. Au centre : maintenant, ou la durée totale pour un autre jour. */
+function dial(parts, which, now) {
+  const at = (minute, radius) => {
+    const angle = (minute / 720) * Math.PI - Math.PI / 2;
+    return [150 + radius * Math.cos(angle), 150 + radius * Math.sin(angle)].map((n) => n.toFixed(2));
+  };
+  const svg = draws('svg', { viewBox: '10 10 280 280', class: 'dial', 'aria-hidden': 'true' });
+  svg.append(draws('circle', { cx: 150, cy: 150, r: RING, class: 'ring', stroke: tint(null, which) }));
+  const active = parts.filter((p) => !isOff(p));
+  for (const p of active) {
+    const whole = p.to - p.from === 1440;
+    const [x1, y1] = at(p.from + 3, RING);
+    const [x2, y2] = at(p.to - 3, RING);
+    svg.append(whole ? draws('circle', { cx: 150, cy: 150, r: RING, class: 'ring', stroke: tint(p, which) })
+      : draws('path', { d: `M${x1} ${y1}A${RING} ${RING} 0 ${p.to - p.from > 720 ? 1 : 0} 1 ${x2} ${y2}`, class: 'ring', stroke: tint(p, which) }));
+  }
+  for (let hour = 0; hour < 24; hour++) {
+    const [x, y] = at(hour * 60, hour % 6 ? 97 : 91);
+    svg.append(hour % 6 ? draws('circle', { cx: x, cy: y, r: 1.5, class: 'tick' }) : draws('text', { x, y: Number(y) + 5, class: 'hour' }, `${hour}h`));
+  }
+  let [big, small] = ['', ''];
+  if (now === null) {
+    const total = active.reduce((sum, p) => sum + p.to - p.from, 0);
+    [big, small] = [clock(total, 'h'), which === 'cool' ? 'de froid par jour' : 'de chauffage par jour'];
+  } else {
+    const [x, y] = at(now, RING);
+    svg.append(draws('circle', { cx: x, cy: y, r: 11, fill: '#fff' }), draws('circle', { cx: x, cy: y, r: 7, fill: '#14232B' }));
+    const current = parts.findLast((p) => p.from <= now);
+    const next = parts[parts.indexOf(current) + 1];
+    big = isOff(current) ? 'Arrêt' : degrees(current.temp);
+    small = isOff(current) && next ? `puis ${slotText(next)} à ${clock(next.from, 'h')}` : `jusqu'à ${until(current.to)}`;
+  }
+  svg.append(draws('text', { x: 150, y: big.length > 4 ? 160 : 166, class: big.length > 4 ? 'big long' : 'big' }, big), draws('text', { x: 150, y: 190, class: 'small-text' }, small));
+  return svg;
+}
+
+/** Le cadran du jour, ses plages en clair, et de quoi les modifier. */
+function dayView(me, which, source, days, isToday) {
+  const parts = pieces(source, days[0]);
+  const change = make('button', 'dark', 'Modifier');
+  change.setAttribute('aria-label', `Modifier ${daysName(days).toLowerCase()}`);
+  change.onclick = () => edit(me, which, days);
+  if (!parts.length) return [make('p', '', 'Rien de prévu.'), change];
+  const date = new Date();
+  const list = make('ul', 'ranges');
+  list.append(...parts.filter((p) => !isOff(p)).map((p) => {
+    const middle = (p.from + p.to) / 2;
+    const name = p.to - p.from > 600 ? 'Journée' : middle < 300 ? 'Nuit' : middle < 720 ? 'Matin' : middle <= 1020 ? 'Après-midi' : middle < 1320 ? 'Soir' : 'Nuit';
+    const row = make('li');
+    const icon = draws('svg', { viewBox: '0 0 44 44', width: 44, height: 44, 'aria-hidden': 'true' });
+    icon.style.background = tint(p, which);
+    icon.append(draws('path', { d: name === 'Soir' || name === 'Nuit' ? MOON : SUN }));
+    const text = make('div');
+    text.append(make('b', '', name), ' ', make('span', '', `${clock(p.from, 'h')} à ${until(p.to)}`));
+    row.append(icon, text, ' ', make('strong', '', degrees(p.temp)));
+    return row;
+  }));
+  const rest = parts.some(isOff) ? [make('p', 'rest', list.children.length ? 'Arrêt le reste du temps.' : 'Arrêt toute la journée.')] : [];
+  return [dial(parts, which, isToday ? date.getHours() * 60 + date.getMinutes() : null), list, ...rest, change];
 }
 
 const clock = (minute, between) => {
