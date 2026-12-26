@@ -1,7 +1,7 @@
 import * as cloud from './api.js';
 import * as demo from './demo.js';
 import * as notify from './notify.js';
-import { CAP, MODES, activity, boost, isOff, limits, orders, problem, read, rooms, week } from './model.js';
+import { CAP, MODES, activity, away, boost, isOff, limits, orders, problem, read, rooms, week } from './model.js';
 
 const $ = (id) => document.getElementById(id);
 const store = {
@@ -270,6 +270,7 @@ $('save').onclick = () => {
 };
 
 function statusText(r, live) {
+  if (live.away?.started) return 'Absence, clim éteinte';
   if (!r.on) return r.program ? 'Éteinte, programme activé' : 'Éteinte';
   const mode = r.mode.label.toLowerCase();
   if (live.pausedByPlan && live.paused) return 'Arrêtée par le programme';
@@ -284,7 +285,12 @@ const inMinutes = (minutes) => {
   return clock(end.getHours() * 60 + end.getMinutes(), 'h');
 };
 
-function agendaText(r, { follows }) {
+const moment = (ms) => {
+  const d = new Date(ms);
+  return `${d.toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' })} à ${clock(d.getHours() * 60 + d.getMinutes(), 'h')}`;
+};
+function agendaText(r, { follows, away: gone }) {
+  if (gone?.started) return gone.until ? `Reprise du programme ${moment(gone.until)}` : 'Éteinte jusqu\'à ton retour';
   if (r.on && r.program && r.override) {
     return r.left > 0 ? `${degrees(r.target)} jusqu'à ${inMinutes(r.left)} environ, puis retour au programme`
       : `${degrees(r.target)} pour un temps, puis retour au programme`;
@@ -318,7 +324,7 @@ let lastCommand = '';
 async function copyState() {
   const values = room().raw || room().values;
   const plan = Array.from({ length: 7 }, (_, day) => compact(values.get(100320 + day))).join(' ');
-  const text = [new Date().toLocaleString('fr-FR'), "Commandes de l'app :", ...history(), lastCommand, `Maintenant : ${snapshot(values)}`, `Planning : ${plan}`].filter(Boolean).join('\n');
+  const text = [new Date().toLocaleString('fr-FR'), "Commandes de l'app :", ...history(), lastCommand, `Maintenant : ${snapshot(values)}`, `Hub : ${[CAP.hubAway, CAP.hubWindow].map((id) => `${id}=${(room().hub?.raw || room().hub?.values)?.get(id) ?? '-'}`).join(' ')} · pièce 100260=${values.get(100260) ?? '-'}`, `Planning : ${plan}`].filter(Boolean).join('\n');
   try { await navigator.clipboard.writeText(text); message = 'État copié. Colle-le dans la discussion.'; } catch { message = text; }
   draw();
 }
@@ -348,8 +354,9 @@ function draw() {
   if (!me) return;
   expire(me);
   const r = read(me);
-  const live = activity(me, new Date());
-  const turning = r.on && !live.paused && !live.waiting;
+  const live = { ...activity(me, new Date()), away: away(me, new Date()) };
+  const gone = Boolean(live.away?.started);
+  const turning = r.on && !gone && !live.paused && !live.waiting;
   paint(turning ? r.mode.ground : '#C9D0D3', turning ? r.mode.shade : '#AEB8BC');
   buttons($('tabs'), list.length < 2 ? [] : list.map((x) => ({
     key: x.id, label: read(x).name, on: x === me,
@@ -358,13 +365,14 @@ function draw() {
   $('name').textContent = r.name;
   $('status').textContent = statusText(r, live);
   $('agenda').textContent = agendaText(r, live);
-  $('power').setAttribute('aria-pressed', String(r.on && !live.paused));
-  $('halt').hidden = !live.paused;
+  $('power').setAttribute('aria-pressed', String(r.on && !live.paused && !gone));
+  $('power').disabled = gone;
+  $('halt').hidden = !live.paused || gone;
   $('halt').onclick = () => command(me, orders.off(me, new Date()), switchOff);
   $('air').style.opacity = turning ? '' : 0;
   $('air').style.strokeWidth = { 1: 5, 2: 8, 3: 13, quiet: 3 }[r.fan] ?? 7;
 
-  const fixed = !r.on || live.paused || r.mode.id === 'fan' || r.target == null;
+  const fixed = !r.on || gone || live.paused || r.mode.id === 'fan' || r.target == null;
   $('target').textContent = r.mode?.id === 'fan' ? '–' : degrees(r.target);
   $('target').style.opacity = fixed ? 0.5 : 1;
   $('down').disabled = fixed || r.target <= r.min;
@@ -372,23 +380,27 @@ function draw() {
   $('ambient').textContent = r.ambient == null ? '' : `${degrees(r.ambient)} dans la pièce`;
 
   buttons($('modes'), r.modes.map((m) => ({
-    key: m.id, label: m.label, icon: m.icon, on: m === r.mode, act: () => setMode(m),
+    key: m.id, label: m.label, icon: m.icon, on: m === r.mode, disabled: gone, act: () => setMode(m),
   })));
   $('fan-block').hidden = !r.fans.length;
   buttons($('fans'), r.fans.map(([value, label]) => ({
-    key: value, label, on: value === r.fan, disabled: !r.on, act: () => command(me, orders.fan(me, value)),
+    key: value, label, on: value === r.fan, disabled: !r.on || gone, act: () => command(me, orders.fan(me, value)),
   })));
   const option = (label, id, on) => ({
-    key: id, label, on, disabled: !r.on, act: () => command(me, orders.toggle(id, !on)),
+    key: id, label, on, disabled: !r.on || gone, act: () => command(me, orders.toggle(id, !on)),
   });
   buttons($('options'), [
     r.swing !== null && option('Oscillation', CAP.swing, r.swing),
     r.powerful !== null && option('Puissance', CAP.powerful, r.powerful),
     r.program !== null && { ...option('Programme', CAP.program, r.program), act: () => command(me, orders.program(me, !r.program)) },
   ].filter(Boolean));
-  $('resume').hidden = !(r.on && r.program && r.override);
+  $('resume').hidden = gone || !(r.on && r.program && r.override);
   $('resume').onclick = () => command(me, orders.resume(me));
-  const offer = boost(me, new Date(), preferred(me, r));
+  $('back').hidden = !live.away;
+  $('back').textContent = gone ? 'De retour : reprendre le programme' : `Annuler l'absence prévue ${live.away ? moment(live.away.from) : ''}`;
+  $('away').hidden = !me.hub || Boolean(live.away);
+  $('away-rooms').hidden = list.length < 2;
+  const offer = !gone && boost(me, new Date(), preferred(me, r));
   $('boost').hidden = !offer;
   if (offer) {
     $('boost-title').textContent = `${offer.mode.id === 'cool' ? 'Rafraîchir' : 'Chauffer'} maintenant à ${degrees(offer.temp)}, puis reprendre le programme`;
@@ -422,7 +434,7 @@ function hold(id, steps) {
   held.set(id, mine);
 }
 function settle(fresh) {
-  for (const r of fresh) {
+  for (const r of [...fresh, ...new Set(fresh.map((x) => x.hub).filter(Boolean))]) {
     r.raw = new Map(r.values);
     r.at = Date.now();
     const mine = held.get(r.id);
@@ -524,6 +536,54 @@ function startBoost(me, offer, hours) {
   draw();
 }
 
+/** Enregistre l'absence dans le hub (ou l'enlève), puis vérifie qu'il l'a bien prise. */
+function setAway(me, steps, wanted, failure) {
+  const { hub } = me;
+  const before = new Map(hub.values);
+  const others = wanted ? list.filter((x) => x !== me && x.hub === hub).map((x) => [x, orders.leave(x)]) : [];
+  for (const [id, value] of steps) hub.values.set(id, value);
+  hold(hub.id, steps);
+  command(me, wanted ? orders.leave(me) : [], async (from, target, own) => {
+    const taken = async () => {
+      for (const delay of [4000, 8000]) {
+        await pause(delay);
+        const now = rooms(await from.devices()).find((x) => x.id === target.id);
+        if (now && Boolean(away(now, new Date())) === wanted) return true;
+      }
+      return false;
+    };
+    try {
+      for (const [id, value] of own) await from.write(target.id, id, value);
+      for (const [other, list] of others) for (const [id, value] of list) await from.write(other.id, id, value);
+      for (let attempt = 0; attempt < 2; attempt++) {
+        for (const [id, value] of steps) {
+          // Certains hubs refusent l'une des deux écritures et prennent quand même l'absence : seule la relecture compte.
+          try { await from.write(hub.id, id, value); } catch (error) { if (error instanceof cloud.LoginNeeded) throw error; }
+        }
+        if (await taken()) return;
+      }
+      throw new Error(failure);
+    } catch (error) {
+      held.delete(hub.id);
+      const shown = list.find((x) => x.id === target.id)?.hub || hub;
+      for (const [id] of steps) shown.values.set(id, before.get(id));
+      throw error instanceof cloud.Unreachable ? new Error(`${error.message} ${failure}`) : error;
+    }
+  }, steps);
+}
+$('leave-now').onclick = () => {
+  flush();
+  const back = $('back-at').value ? Math.floor(new Date($('back-at').value).getTime() / 1000) : null;
+  const now = Math.floor(Date.now() / 1000);
+  if (back !== null && !(back > now)) { message = 'Choisis un retour dans le futur, ou laisse la date vide.'; return draw(); }
+  $('away').open = false;
+  setAway(room(), orders.away(now, back), true, "Le hub n'a pas enregistré l'absence : la clim suit toujours son programme.");
+};
+$('back').onclick = () => {
+  flush();
+  setAway(room(), orders.back(), false, "Le hub n'a pas enlevé l'absence. Réessaie, ou enlève-la dans l'app Cozytouch.");
+};
+
 /** Pas de réponse à une commande : on regarde si elle est passée, et on renvoie seulement ce qui manque. */
 async function confirm(from, target, steps) {
   message = 'Connexion instable, je vérifie…';
@@ -545,10 +605,10 @@ async function confirm(from, target, steps) {
 }
 
 /** Affiche le changement tout de suite, l'envoie, puis relit la clim. */
-function command(target, steps, run) {
+function command(target, steps, run, noted = []) {
   const from = source;
   const before = new Map(target.values);
-  remember(target, steps, target.raw || before);
+  remember(target, [...steps, ...noted], target.raw || before);
   message = '';
   generation++;
   pending++;

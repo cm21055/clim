@@ -1,5 +1,5 @@
 // Décide quand prévenir. Aucun réseau ici : des appareils, une heure et une mémoire en entrée, des messages en sortie.
-import { CAP, agenda, isOff, read, rooms, week } from '../model.js';
+import { CAP, agenda, away, isOff, read, rooms, week } from '../model.js';
 
 const MINUTE = 60000;
 const LATE = 15; // minutes laissées à la clim pour repartir
@@ -72,6 +72,7 @@ export function judge(devices, memory, at) {
     mine.start = start;
     // Vue en marche dans cette plage, puis éteinte : c'est quelqu'un qui l'a voulu.
     if (turning) mine.seen = true;
+    if (away(room, new Date(at))?.started) mine.seen = true; // absence : éteinte exprès
     if (r.program && !r.override && !isOff(slot) && !mine.seen && late >= LATE) {
       mine.seen = true;
       messages.push({

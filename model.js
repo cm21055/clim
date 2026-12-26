@@ -3,6 +3,7 @@ export const CAP = {
   service: 7, heat: 40, ambient: 117, override: 157, overrideFor: 158, overrideLeft: 159,
   heatMin: 160, heatMax: 161, coolMin: 162, coolMax: 163, available: 166, cool: 177, running: 181,
   program: 184, controlsNow: 217, step: 294, name: 154, supported: 100022, controls: 100023,
+  hubAway: 152, hubWindow: 222, // sur le hub : absence en cours, et ses dates
   powerful: 100505, speeds: 100800, fan: 100801, quiet: 100802, swing: 100804,
 };
 
@@ -25,8 +26,10 @@ export function values(device) {
 }
 
 export function rooms(devices) {
+  // L'absence se règle sur le hub, pour toutes ses pièces à la fois.
+  const hubs = devices.map((d) => ({ id: d.deviceId, values: values(d) })).filter((h) => h.values.has(CAP.hubAway) && h.values.has(CAP.hubWindow));
   return devices.filter((d) => isRoom(d.productId) && values(d).has(CAP.service))
-    .map((d) => ({ id: d.deviceId, fallback: d.customName || d.name || 'Clim', values: values(d) }));
+    .map((d) => ({ id: d.deviceId, fallback: d.customName || d.name || 'Clim', values: values(d), hub: hubs.find((h) => h.id === d.masterDeviceId) || null }));
 }
 
 // Premier jour (lundi) de chaque planning : format récent, puis ancien.
@@ -100,6 +103,17 @@ export function boost(room, date, mode) {
     hours: [...[1, 2, 4].filter((h) => h < until), until],
     until,
   };
+}
+
+const YEAR = 365 * 86400;
+/** L'absence enregistrée dans le hub : { started, until }, ou null. `until` (en ms) est null sans date de retour. */
+export function away(room, date) {
+  const state = room.hub?.values.get(CAP.hubAway);
+  if (state !== '1' && state !== '2') return null;
+  const [from = 0, until = 0] = (room.hub.values.get(CAP.hubWindow) || '').match(/\d+/g)?.map(Number) || [];
+  const now = date.getTime() / 1000;
+  if (until && until <= now) return null;
+  return { started: state === '1' || from <= now, from: from * 1000, until: until && until - from < YEAR ? until * 1000 : null };
 }
 
 /** Suit-elle le programme en ce moment, et est-elle vraiment en route ? */
@@ -201,6 +215,11 @@ export const orders = {
   // Le programme repart toujours sans température temporaire.
   program: (room, on) => [...lift(room), [CAP.program, on ? '1' : '0']],
   resume: (room) => lift(room),
+  // Au retour, la clim reprend le réglage qu'elle avait : on la laisse donc sous programme, sans dérogation.
+  leave: (room) => [...lift(room), ...(read(room).program === false ? [[CAP.program, '1']] : [])],
+  // Le hub veut toujours une fin : sans date de retour, on met un an.
+  away: (now, until) => [[CAP.hubWindow, `[${now},${until ?? now + YEAR}]`], [CAP.hubAway, '1']],
+  back: () => [[CAP.hubWindow, '[0,0]'], [CAP.hubAway, '0']],
   // L'ordre compte : la durée ne démarre que si elle arrive après la dérogation. Et le programme vient en dernier,
   // sinon l'arrêt qu'il prévoit coupe un instant une clim qui tournait en manuel.
   boost(room, { mode, temp }, hours) {

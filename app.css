@@ -44,8 +44,8 @@ svg { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; 
 #options button { min-height: 56px; font-size: 15px; }
 #message { min-height: 22px; font-weight: 600; text-align: center; }
 #room .plain { margin-block: -12px -8px; font-size: 14px; }
-#week { background: #fff; border-radius: 20px; padding: 0 18px; }
-#week[open] { padding-bottom: 16px; }
+#week, #away { background: #fff; border-radius: 20px; padding: 0 18px; }
+#week[open], #away[open] { padding-bottom: 16px; }
 summary { min-height: 52px; display: flex; align-items: center; justify-content: space-between; font-weight: 600; font-size: 15px; cursor: pointer; }
 summary::-webkit-details-marker { display: none; }
 summary::after { content: "Voir"; font-weight: 500; text-decoration: underline; }
@@ -67,7 +67,7 @@ h3 { margin: 0; font-size: 18px; line-height: 1.2; }
 .chips li { padding: 8px 4px; border-radius: 12px; text-align: center; font-size: 14px; font-variant-numeric: tabular-nums; }
 .chips span, .chips b { display: block; }
 .chips b { font-size: 18px; line-height: 1.2; }
-#halt, #resume { min-height: 52px; padding: 8px 18px; font-size: 15px; }
+#halt, #resume, #back { min-height: 52px; padding: 8px 18px; font-size: 15px; }
 #edit { justify-content: flex-start; }
 #edit > button, .pair button { min-height: 52px; }
 .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
@@ -87,3 +87,8 @@ h3 { margin: 0; font-size: 18px; line-height: 1.2; }
 #boosts { display: flex; gap: 6px; }
 #boosts button { flex: 1 1 0; min-height: 48px; padding: 0 4px; white-space: nowrap; border-radius: 14px; background: #E6ECEE; font-size: 15px; }
 #boosts button:last-child { flex-grow: 3; background: var(--ink); color: #fff; }
+#away[hidden] { display: none; }
+#away p { margin: 0 0 14px; font-size: 15px; line-height: 1.4; }
+#away label { display: block; margin-bottom: 6px; font-weight: 600; font-size: 15px; }
+#away input { width: 100%; min-width: 0; height: 48px; margin: 0 0 8px; padding: 0 12px; background: #E6ECEE; border-radius: 14px; -webkit-appearance: none; appearance: none; }
+#away button { width: 100%; min-height: 52px; background: var(--ink); color: #fff; }
